@@ -5,6 +5,7 @@
 // 保存经 ke-schema / ke-controls 序列化后 POST /api/v1/ke/profiles 真实落库。
 
 import { keFetch } from "./ke-page";
+import { RequestError, userErrorMessage } from "./request-error";
 import { openWorldmapPicker } from "./ke-worldmap";
 import {
   defaultDoc,
@@ -1312,9 +1313,7 @@ export function mountKeSetupGuidePage(root: HTMLElement): void {
           `<a href="/ke/my?aid=${c.aid}&cid=${c.cid}&nid=${c.nid}">前往工作台查看 →</a>`,
       );
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      const tip = msg.startsWith("AUTH:") ? "登录状态已失效，请重新登录后再保存。" : msg;
-      showNotice("err", `保存失败：${esc(tip)}`);
+      showNotice("err", esc(userErrorMessage(error, "未能保存方案，请稍后重试。")));
     } finally {
       saving = false;
       for (const b of buttons) if (b) b.disabled = false;
@@ -1460,10 +1459,10 @@ export function mountKeSetupGuidePage(root: HTMLElement): void {
               c.nid === Number(query.get("nid")),
           ) ?? body.characters[0]!;
       } catch (error) {
-        if (error instanceof Error && error.message.startsWith("AUTH:")) {
+        if (error instanceof RequestError && error.status === 401) {
           showNotice("err", '请先登录账号，再回到本页使用一键配置。<a href="/account">去登录 →</a>');
         } else {
-          showNotice("err", error instanceof Error ? error.message : "加载失败，请刷新重试。");
+          showNotice("err", esc(userErrorMessage(error, "无法读取角色列表，请刷新后重试。")));
         }
         return;
       }

@@ -1,6 +1,7 @@
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthApiError, authApi } from '../src/auth/api';
+import { RequestError } from '../src/request-error';
 import { AuthStore, authStore, type AuthStoreApi } from '../src/auth/store';
 import type { AuthSessionResponse } from '../src/auth/types';
 import { isAuthPage, mountAuthPage } from '../src/auth/pages';
@@ -156,7 +157,7 @@ describe('auth pages', () => {
 
   it('keeps the old account avatar and editable preview after an upload failure', async () => {
     authStore.setSession(session());
-    const save = vi.spyOn(authApi, 'setAvatar').mockRejectedValue(new Error('网络连接失败'));
+    const save = vi.spyOn(authApi, 'setAvatar').mockRejectedValue(new RequestError(0, 'NETWORK_ERROR', 'Failed to fetch'));
     const { dom, root, dispose } = mount('/account');
     installAvatarCanvas(dom);
     try {

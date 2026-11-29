@@ -3,7 +3,7 @@ import type { UploadRequest } from '@lastroweb/protocol';
 import { computeShopIdentity } from '../domain/shop-identity';
 import type { UploadResultLike } from '../db/repository';
 import { canonicalBatchId, IngestionError, isValidIdempotencyKey } from './ingestion';
-import { logWarn } from '../observability';
+import { logError } from '../observability';
 
 export interface SnapshotMessage { sourceId: string; snapshotId: string; generation: number; }
 export interface FullPartReceipt {
@@ -44,7 +44,13 @@ export async function receiveFullUpload(
     reconciliation: { status: 'pending', snapshot_id: request.snapshot_id, stage: 'materialize_parts' } };
   const stored = await store.receive({ sourceId: source.id, request, payloadJson, payloadHash, identities, response });
   if (stored.wakeup && dispatch) {
-    try { await dispatch(stored.wakeup); } catch { logWarn('lastroweb.snapshot_dispatch_fallback', { source_id: source.id, snapshot_id: request.snapshot_id }); }
+    try {
+      await dispatch(stored.wakeup);
+    } catch (error) {
+      logError('lastroweb.snapshot_dispatch_fallback', error, {
+        source_id: source.id, snapshot_id: request.snapshot_id, generation: stored.wakeup.generation, fallback: 'cron',
+      });
+    }
   }
   return stored.response;
 }

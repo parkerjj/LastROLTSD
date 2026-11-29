@@ -2,6 +2,8 @@ import { assertCommerceId, type CommerceRepository, type CommerceTransaction } f
 import { enqueueCommerceReconcile } from './commerce-job-repository';
 import type { FulfillmentResult } from './fulfillment';
 import type { MysqlRow } from '../db/mysql-client';
+import { logError } from '../observability';
+import { logCommerceRequestFailure } from './diagnostics';
 
 const SIGNATURE_TOLERANCE_SECONDS = 300;
 const MAX_WEBHOOK_BYTES = 1_000_000;
@@ -268,6 +270,13 @@ interface StripeWebhookRequest {
   body: ReadableStream<Uint8Array> | null;
 }
 
+function webhookUnavailable(request: StripeWebhookRequest, error: unknown, stage: string): Response {
+  const route = '/api/v1/commerce/stripe/webhook';
+  if (request instanceof Request) logCommerceRequestFailure(request, route, stage, error);
+  else logError('commerce.webhook_failure', error, { route, failure_stage: stage });
+  return response(503);
+}
+
 async function readRequestBody(request: StripeWebhookRequest): Promise<Uint8Array> {
   const reader = request.body?.getReader();
   if (!reader) throw new InvalidStripeEvent();
@@ -315,7 +324,7 @@ export async function receiveStripeEvent(request: StripeWebhookRequest, dependen
   const now = dependencies.now();
   if (!Number.isSafeInteger(now) || now < 0
     || !/^acct_[A-Za-z0-9]+$/u.test(dependencies.stripeAccountId)) {
-    return response(503);
+    return webhookUnavailable(request, new Error('Invalid Stripe account or webhook timestamp'), 'validate_webhook_configuration');
   }
 
   const scoped = (event.account === null || event.account === dependencies.stripeAccountId)
@@ -390,10 +399,14 @@ export async function receiveStripeEvent(request: StripeWebhookRequest, dependen
 
     if (reconciliation !== null) {
       const result = await dependencies.reconcileOrder(reconciliation.orderId, event.type);
-      if (result.status === 'pending' && event.type === 'checkout.session.async_payment_failed') return response(503);
+      if (result.status === 'pending' && event.type === 'checkout.session.async_payment_failed') {
+        return webhookUnavailable(request, new Error('Order reconciliation remains pending after an asynchronous payment failure'), 'reconcile_webhook');
+      }
       if (result.status !== 'pending') {
         const processedAt = dependencies.now();
-        if (!Number.isSafeInteger(processedAt) || processedAt < 0) return response(503);
+        if (!Number.isSafeInteger(processedAt) || processedAt < 0) {
+          return webhookUnavailable(request, new Error('Invalid timestamp for processed webhook'), 'reconcile_webhook');
+        }
         await dependencies.repository.transaction(async (tx) => {
           await tx.run(
             'UPDATE commerce_provider_events SET state = \'processed\', processed_at = ? '
@@ -412,6 +425,6 @@ export async function receiveStripeEvent(request: StripeWebhookRequest, dependen
     return response(200);
   } catch (error) {
     if (error instanceof InvalidStripeEvent) return response(409);
-    return response(503);
+    return webhookUnavailable(request, error, 'process_webhook');
   }
 }

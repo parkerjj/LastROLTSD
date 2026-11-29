@@ -103,8 +103,9 @@ export class KeFailure extends Error {
     public readonly status: number,
     public readonly publicMessage: string,
     public readonly details?: Record<string, unknown>,
+    options?: ErrorOptions,
   ) {
-    super(publicMessage);
+    super(publicMessage, options);
     this.name = 'KeFailure';
   }
 }

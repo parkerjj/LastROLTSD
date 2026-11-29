@@ -52,14 +52,15 @@ export interface CommerceWebhookRouteOptions {
 }
 
 const QUOTE_ERRORS: Record<CommerceQuoteErrorCode, { status: 400 | 404 | 503; message: string }> = {
-  COMMERCE_SELECTION_INVALID: { status: 400, message: '购买选择无效' },
-  COMMERCE_NO_RENEWABLE_SLOTS: { status: 400, message: '没有可续期的付费实例额度' },
+  COMMERCE_SELECTION_INVALID: { status: 400, message: '当前购买选项无法组合下单。请刷新页面，重新选择项目和时长。' },
+  COMMERCE_NO_RENEWABLE_SLOTS: { status: 400, message: '这个账号没有可续期的付费实例额度。可以改选「新增额度」。' },
   COMMERCE_TARGET_UNAVAILABLE: { status: 404, message: '所选付费项目已不可用，请刷新页面' },
-  COMMERCE_NO_CHARGEABLE_ITEMS: { status: 400, message: '没有可统一到期的付费项目' },
+  COMMERCE_NO_CHARGEABLE_ITEMS: { status: 400, message: '目前没有可以统一到期的付费项目。请选择新增或单项续期。' },
   COMMERCE_ALIGN_NOT_NEEDED: { status: 400, message: '当前付费项目到期时间已基本一致，请使用普通续期' },
-  COMMERCE_ITEM_LIMIT: { status: 400, message: '单次购买项目数量超出限制' },
-  COMMERCE_PROMOTION_INVALID: { status: 400, message: '优惠码无效或不适用于此订单' },
-  COMMERCE_PROMOTION_UNAVAILABLE: { status: 503, message: '优惠码暂时无法验证，请稍后重试' },
+  COMMERCE_ITEM_LIMIT: { status: 400, message: '选中的项目超过单笔订单上限。请减少数量或分开购买。' },
+  COMMERCE_PROMOTION_INVALID: { status: 400, message: '此优惠码无法用于当前订单。请检查优惠码、有效期和适用商品，或移除优惠码后继续。' },
+  COMMERCE_PROMOTION_FIRST_ORDER_ONLY: { status: 400, message: '此优惠码仅限首单。Stripe 检测到该客户已有历史交易，请移除优惠码后继续。' },
+  COMMERCE_PROMOTION_UNAVAILABLE: { status: 503, message: '目前无法向 Stripe 验证优惠码。可稍后重新验证，或移除优惠码后查看报价。' },
 };
 
 function fixedError(request: Request, code: string, message: string, status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 429 | 503): Response {
@@ -75,14 +76,14 @@ function rateLimited(request: Request, retryAfter: number): Response {
 }
 
 const ORDER_ERRORS: Record<CommerceOrderErrorCode, { status: 400 | 404 | 409 | 503; message: string }> = {
-  COMMERCE_QUOTE_UNAVAILABLE: { status: 404, message: '报价不存在或不可用' },
+  COMMERCE_QUOTE_UNAVAILABLE: { status: 404, message: '找不到这份报价。请返回购买页面，重新确认项目和价格。' },
   COMMERCE_QUOTE_EXPIRED: { status: 409, message: '报价已过期，请重新获取' },
   COMMERCE_PRICING_CHANGED: { status: 409, message: '价格已更新，请重新获取报价' },
-  COMMERCE_IDEMPOTENCY_CONFLICT: { status: 409, message: '该确认请求已用于不同订单' },
+  COMMERCE_IDEMPOTENCY_CONFLICT: { status: 409, message: '这次确认和之前的订单请求有冲突。请先查看购买记录，再重新确认。' },
   COMMERCE_ORDER_EXPIRED: { status: 409, message: '订单付款时间已过，请重新获取报价' },
-  COMMERCE_ORDER_NOT_FOUND: { status: 404, message: '订单不存在或不可用' },
+  COMMERCE_ORDER_NOT_FOUND: { status: 404, message: '当前账号无法读取这笔订单。请从购买记录重新打开，或确认登录的是下单账号。' },
   COMMERCE_CURSOR_INVALID: { status: 400, message: '购买记录游标无效，请刷新页面' },
-  COMMERCE_ORDER_UNAVAILABLE: { status: 503, message: '订单暂不可用，请稍后重试' },
+  COMMERCE_ORDER_UNAVAILABLE: { status: 503, message: '暂时无法确认订单状态。请先刷新购买记录查看结果，再决定是否重新下单。' },
 };
 
 function parseOrderBody(value: unknown): string | null {
@@ -116,11 +117,11 @@ function quoteFailure(request: Request, error: unknown, stage: string): Response
   if (error instanceof QuoteInputError) return fixedError(request, 'COMMERCE_BAD_REQUEST', error.message, 400);
   if (error instanceof CommerceQuoteError) {
     const publicError = QUOTE_ERRORS[error.code];
-    if (publicError.status >= 500) logCommerceRequestFailure(request, '/api/v1/commerce/quotes', stage, error);
+    if (publicError.status >= 500 || error.cause !== undefined) logCommerceRequestFailure(request, '/api/v1/commerce/quotes', stage, error);
     return fixedError(request, error.code, publicError.message, publicError.status);
   }
   logCommerceRequestFailure(request, '/api/v1/commerce/quotes', stage, error);
-  return fixedError(request, 'COMMERCE_UNAVAILABLE', '购买报价暂不可用，请稍后重试', 503);
+  return fixedError(request, 'COMMERCE_UNAVAILABLE', '暂时无法生成购买报价。请保留当前选择并稍后重新确认。', 503);
 }
 
 export function registerCommerceQuoteRoute(app: Hono<any>, options: CommerceQuoteRouteOptions): void {
@@ -248,6 +249,7 @@ export function registerCommerceOrderRoute(app: Hono<any>, options: CommerceOrde
       }
       const order = await getCommerceOrder(session.user.id, c.req.param('orderId'), context.orderDependencies, {
         includeCheckoutUrl: statusOnly !== '1',
+        onCheckoutStatusFailure: (error) => logCommerceRequestFailure(c.req.raw, '/api/v1/commerce/orders/:orderId', 'read_checkout_status', error),
       });
       return new Response(JSON.stringify(order), {
         status: 200,
@@ -317,7 +319,7 @@ export function registerCommerceOrderRoute(app: Hono<any>, options: CommerceOrde
         return fixedError(c.req.raw, error.code, publicError.message, publicError.status);
       }
       logCommerceRequestFailure(c.req.raw, '/api/v1/commerce/orders', 'order_creation', error);
-      return fixedError(c.req.raw, 'COMMERCE_UNAVAILABLE', '订单暂不可用，请稍后重试', 503);
+      return fixedError(c.req.raw, 'COMMERCE_UNAVAILABLE', '暂时无法确认下单结果。请先刷新购买记录查看是否已生成订单，再决定是否重试。', 503);
     }
   });
 }
@@ -327,7 +329,8 @@ export function registerCommerceWebhookRoute(app: Hono<any>, options: CommerceWe
     let dependencies: WebhookDependencies | null;
     try {
       dependencies = options.setup();
-    } catch {
+    } catch (error) {
+      logCommerceRequestFailure(c.req.raw, '/api/v1/commerce/stripe/webhook', 'webhook_setup', error);
       return new Response(null, { status: 503, headers: { 'cache-control': 'no-store' } });
     }
     if (!dependencies) return new Response(null, { status: 503, headers: { 'cache-control': 'no-store' } });

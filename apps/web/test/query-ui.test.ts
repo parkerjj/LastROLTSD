@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { formatRelativeTime, renderHistory, renderHistoryError, renderSearchResults, renderSearchResultsWithCatalog } from '../src/render';
 import type { ItemAutocomplete, ListingSearchResult } from '../src/types';
+import { RequestError } from '../src/request-error';
 
 const listing = (overrides: Partial<ListingSearchResult> = {}): ListingSearchResult => ({
   id: 1,
@@ -350,7 +351,7 @@ describe('query UI rendering', () => {
     // 网络层错误（非中文）：只展示通用说明，无服务端明细行
     renderHistoryError(drawer, new Error('network fail'), listing({ itemId: 5001, itemName: '波利卡片' }));
     expect(drawer.querySelector('.history-state[role="alert"]')).not.toBeNull();
-    expect(drawer.querySelector('.history-state h2')?.textContent).toBe('暂无可供查询的价格历史');
+    expect(drawer.querySelector('.history-state h2')?.textContent).toBe('价格历史暂时无法加载');
     expect(drawer.querySelector('.history-state-item-copy strong')?.textContent).toContain('波利卡片');
     expect(drawer.querySelector('.history-state-item-copy small')?.textContent).toContain('5001');
     expect(drawer.querySelector('.history-state-item-icon img')?.getAttribute('src')).toBe('/api/v1/assets/items/large/5001.gif?lastroweb=v3');
@@ -359,11 +360,8 @@ describe('query UI rendering', () => {
     expect(drawer.querySelector('.history-state-detail')).toBeNull();
     expect(drawer.querySelectorAll('[data-close-drawer]')).toHaveLength(2);
 
-    // 服务端中文错误：作为补充明细展示
-    renderHistoryError(drawer, '服务暂时不可用，请稍后再试。', listing({ itemId: 5001 }));
-    expect(drawer.querySelector('.history-state-detail')?.textContent).toContain('服务暂时不可用');
-    // 兜底文案本身不重复展示为明细
-    renderHistoryError(drawer, '暂无可供查询的价格历史。', listing({ itemId: 5001 }));
-    expect(drawer.querySelector('.history-state-detail')).toBeNull();
+    renderHistoryError(drawer, new RequestError(503, 'internal_error', '数据库连接失败', 'req-history-123'), listing({ itemId: 5001 }));
+    expect(drawer.querySelector('.history-state-detail')?.textContent).toContain('req-history-123');
+    expect(drawer.textContent).not.toContain('数据库连接失败');
   });
 });

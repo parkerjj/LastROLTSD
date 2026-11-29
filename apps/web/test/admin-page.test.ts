@@ -1,6 +1,7 @@
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountAdminPage } from "../src/admin-page";
+import { AuthApiError } from "../src/auth/api";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = 1_800_000_000_000;
@@ -214,11 +215,11 @@ describe("admin page", () => {
     await wait();
     expect(cancelled.writes).toHaveLength(0);
 
-    const failing = mount({ user: profile(100), get, write: () => { throw new Error("请求来源校验失败"); } });
+    const failing = mount({ user: profile(100), get, write: () => { throw new AuthApiError(403, "AUTH_CSRF_INVALID", "请求来源校验失败"); } });
     await wait();
     failing.root.querySelector<HTMLButtonElement>("#adm-flags-list button")!.click();
     await wait();
-    expect(failing.root.querySelector("#adm-status")!.textContent).toContain("请求来源校验失败");
+    expect(failing.root.querySelector("#adm-status")!.textContent).toContain("请求验证已失效，请刷新页面后重试");
     expect(failing.root.querySelector("#adm-flags-list")!.textContent).toContain("已关闭");
   });
 
@@ -273,7 +274,7 @@ describe("admin page", () => {
   it("接口报错时把服务端的中文提示显示在状态栏", async () => {
     const failing = mount({
       user: profile(100), get: routes,
-      write: () => { throw Object.assign(new Error("数量须为非零整数，绝对值不超过 1000"), { code: "ADMIN_BAD_REQUEST" }); },
+      write: () => { throw new AuthApiError(400, "ADMIN_BAD_REQUEST", "数量须为非零整数，绝对值不超过 1000"); },
     });
     await openUser(failing);
     fill(failing.root, "#adm-adjust-delta", "1");

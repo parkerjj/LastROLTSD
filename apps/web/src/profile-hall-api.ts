@@ -1,17 +1,17 @@
 import type { SharedProfileCopyInput, SharedProfileCopyResult, SharedProfileDetail, SharedProfilePage, SharedProfileQuery } from '../../worker/src/ke/shared-profile-types';
+import { fetchResponse, readJsonResponse, RequestError } from './request-error';
 
 export type { SharedProfileDetail, SharedProfilePage, SharedProfileQuery, SharedProfileCopyResult };
 
-export class HallApiError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+export class HallApiError extends RequestError {
+  constructor(status: number, code: string, message: string, requestId: string | null = null) {
+    super(status, code, message, requestId);
+  }
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api/v1/ke${path}`, { credentials: 'same-origin', cache: 'no-store', ...init });
-  if (response.status === 204) return undefined as T;
-  const body = await response.json().catch(() => null);
-  if (!response.ok) throw new HallApiError(response.status, body?.error?.code ?? 'REQUEST_FAILED', body?.error?.message ?? '请求失败，请重试');
-  return body as T;
+  const response = await fetchResponse(`/api/v1/ke${path}`, { credentials: 'same-origin', cache: 'no-store', ...init });
+  return readJsonResponse<T>(response, (status, code, message, requestId) => new HallApiError(status, code, message, requestId));
 }
 
 export const profileHallApi = {

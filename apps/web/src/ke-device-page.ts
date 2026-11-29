@@ -7,6 +7,7 @@ import { siteNavMarkup, mountSiteNav } from "./nav";
 import { authStore, type AuthStore } from "./auth/store";
 import { keFetch } from "./ke-page";
 import { readDeviceHeaders } from "./device-identity";
+import { userErrorMessage } from "./request-error";
 
 interface DeviceLookup {
   user_code: string;
@@ -29,20 +30,6 @@ export interface KeDevicePageDeps {
 
 /** 唤起 KE 的深链接：只用于把窗口切回 KE，不携带任何凭据（token 由 KE 轮询取得）。 */
 const KE_LAUNCH_URL = "web+lastro://launch";
-
-const FRIENDLY_ERRORS: Record<string, string> = {
-  KE_DEVICE_NOT_FOUND: "验证码无效或已过期，请回到 KoreEngine 重新发起登录。",
-  KE_RATE_LIMITED: "操作过于频繁，请稍后再试。",
-  KE_TOKEN_NOT_FOUND: "该设备已被撤销或不存在。",
-};
-
-function describeError(error: unknown, fallback: string): string {
-  if (!(error instanceof Error)) return fallback;
-  if (error.message.startsWith("AUTH:")) return "登录状态已失效，请重新登录后再试。";
-  const separator = error.message.indexOf(":");
-  const code = separator > 0 ? error.message.slice(0, separator) : "";
-  return FRIENDLY_ERRORS[code] ?? (separator > 0 ? error.message.slice(separator + 1) : error.message);
-}
 
 function formatTime(timestamp: number): string {
   return new Date(timestamp).toLocaleString("zh-CN", { hour12: false });
@@ -201,7 +188,7 @@ export function mountKeDevicePage(root: HTMLElement, deps: KeDevicePageDeps = {}
       request.hidden = false;
       say(`请在 ${formatTime(found.expires_at)} 前完成确认。`);
     } catch (error) {
-      say(describeError(error, "查找失败，请重试。"), true);
+      say(userErrorMessage(error, "暂时无法查找验证码，请重试。"), true);
     }
   }
 
@@ -226,7 +213,7 @@ export function mountKeDevicePage(root: HTMLElement, deps: KeDevicePageDeps = {}
       say("");
       if (approveRequest) void loadDevices();
     } catch (error) {
-      say(describeError(error, "操作失败，请重试。"), true);
+      say(userErrorMessage(error, approveRequest ? "设备授权未完成，请重试。" : "暂时无法拒绝设备授权，请重试。"), true);
     } finally {
       allowButton.disabled = false;
       denyButton.disabled = false;
@@ -262,7 +249,7 @@ export function mountKeDevicePage(root: HTMLElement, deps: KeDevicePageDeps = {}
       const body = await keFetch<{ tokens: KeToken[] }>("/api/v1/ke/tokens");
       renderDevices(body.tokens);
     } catch (error) {
-      say(describeError(error, "加载已授权设备失败。"), true);
+      say(userErrorMessage(error, "暂时无法加载已授权设备，请重试。"), true);
     }
   }
 
@@ -273,7 +260,7 @@ export function mountKeDevicePage(root: HTMLElement, deps: KeDevicePageDeps = {}
       say("已撤销。");
       await loadDevices();
     } catch (error) {
-      say(describeError(error, "撤销失败，请重试。"), true);
+      say(userErrorMessage(error, "设备授权未能撤销，请重试。"), true);
       await loadDevices();
     }
   }

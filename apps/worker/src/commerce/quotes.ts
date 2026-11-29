@@ -122,11 +122,12 @@ export type CommerceQuoteErrorCode =
   | 'COMMERCE_ALIGN_NOT_NEEDED'
   | 'COMMERCE_ITEM_LIMIT'
   | 'COMMERCE_PROMOTION_INVALID'
+  | 'COMMERCE_PROMOTION_FIRST_ORDER_ONLY'
   | 'COMMERCE_PROMOTION_UNAVAILABLE';
 
 export class CommerceQuoteError extends Error {
-  constructor(public readonly code: CommerceQuoteErrorCode) {
-    super(code);
+  constructor(public readonly code: CommerceQuoteErrorCode, options?: ErrorOptions) {
+    super(code, options);
     this.name = 'CommerceQuoteError';
   }
 }
@@ -445,10 +446,10 @@ export async function createQuote(
 
   let promotion: PromotionPreview | null = null;
   if (input.promotionCode) {
-    if (!dependencies.previewPromotion) throw new CommerceQuoteError('COMMERCE_PROMOTION_UNAVAILABLE');
+    if (!dependencies.previewPromotion) throw new CommerceQuoteError('COMMERCE_PROMOTION_UNAVAILABLE', { cause: new Error('Stripe promotion preview is not configured') });
     const stripeItems: StripePreviewItem[] = pendingItems.map((item) => {
       const productId = dependencies.productIds[item.productKey];
-      if (!productId) throw new CommerceQuoteError('COMMERCE_PROMOTION_UNAVAILABLE');
+      if (!productId) throw new CommerceQuoteError('COMMERCE_PROMOTION_UNAVAILABLE', { cause: new Error(`Missing Stripe product mapping for ${item.productKey}`) });
       return {
         productKey: item.productKey,
         productId,
@@ -462,7 +463,10 @@ export async function createQuote(
     try {
       promotion = await dependencies.previewPromotion(input.promotionCode, stripeItems, userId!);
     } catch (error) {
-      throw new CommerceQuoteError(error instanceof PromotionCodeError ? 'COMMERCE_PROMOTION_INVALID' : 'COMMERCE_PROMOTION_UNAVAILABLE');
+      const code = error instanceof PromotionCodeError
+        ? error.reason === 'first_order_only' ? 'COMMERCE_PROMOTION_FIRST_ORDER_ONLY' : 'COMMERCE_PROMOTION_INVALID'
+        : 'COMMERCE_PROMOTION_UNAVAILABLE';
+      throw new CommerceQuoteError(code, { cause: error });
     }
     if (promotion.currency !== 'cny' || typeof promotion.promotionCodeId !== 'string' || !promotion.promotionCodeId
       || typeof promotion.couponId !== 'string' || !promotion.couponId

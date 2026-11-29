@@ -1,6 +1,8 @@
 // KE 监控台里的「离线挂机」面板：登记要交给服务器 24 小时挂机的角色，启动 / 停止 / 删除，查看最近一次上报的状态。
 // 只是接口的展示层：资格、额度、调度全部由服务端判定，页面不缓存也不推断这些结论。
 import type { AuthApiClient } from "./auth/api";
+import { UserMessageError, userErrorMessage } from "./request-error";
+import { copyText } from "./clipboard";
 import type { AuthStoreState } from "./auth/store";
 import { createDeathApi, deathDialogMarkup, type DeathApi, type DeathDialogState } from "./ke-death-report";
 
@@ -67,7 +69,7 @@ export function createHostingApi(api: Pick<AuthApiClient, "sessionRead" | "sessi
     async load() {
       const body = await api.sessionRead<{ eligibility: HostedEligibility; items: HostedItem[] }>("/api/v1/ke/hosted");
       if (!body || typeof body !== "object" || !body.eligibility || !Array.isArray(body.items)) {
-        throw new Error("托管服务返回了无效数据，请稍后刷新重试");
+        throw new UserMessageError("托管服务返回了无效数据，请稍后刷新重试。");
       }
       return body;
     },
@@ -222,10 +224,6 @@ function formatDay(timestamp: number): string {
 
 function characterKey(value: { aid: number; cid: number; nid: number }): string {
   return `${value.aid}:${value.cid}:${value.nid}`;
-}
-
-function errorText(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 export function mountHostingPanel(
@@ -565,7 +563,7 @@ export function mountHostingPanel(
       view = { kind: "ready", eligibility: data.eligibility, items: data.items };
     } catch (error) {
       if (disposed || sequence !== loadSequence) return;
-      view = { kind: "error", message: errorText(error, "托管服务暂时不可用，请稍后重试") };
+      view = { kind: "error", message: userErrorMessage(error, "托管服务暂时不可用，请稍后重试。") };
     }
     render();
     schedulePoll();
@@ -603,7 +601,7 @@ export function mountHostingPanel(
       if (list.items[0]) await pickDeath(list.items[0].reportKey);
     } catch (error) {
       if (!deathDialog) return;
-      deathDialog = { ...deathDialog, loading: false, error: errorText(error, "读取死亡记录失败，请稍后重试") };
+      deathDialog = { ...deathDialog, loading: false, error: userErrorMessage(error, "读取死亡记录失败，请稍后重试。") };
       render();
     }
   }
@@ -620,7 +618,7 @@ export function mountHostingPanel(
       deathDialog = { ...deathDialog, detail };
     } catch (error) {
       if (!deathDialog) return;
-      deathDialog = { ...deathDialog, fixError: errorText(error, "读取这份报告失败，请稍后重试") };
+      deathDialog = { ...deathDialog, fixError: userErrorMessage(error, "读取这份报告失败，请稍后重试。") };
     }
     render();
   }
@@ -640,7 +638,7 @@ export function mountHostingPanel(
       if (list && deathDialog) deathDialog = { ...deathDialog, list };
     } catch (error) {
       if (!deathDialog) return;
-      deathDialog = { ...deathDialog, fixBusy: null, fixError: errorText(error, "应用失败，请稍后重试") };
+      deathDialog = { ...deathDialog, fixBusy: null, fixError: userErrorMessage(error, "应用失败，请稍后重试。") };
     }
     render();
   }
@@ -680,7 +678,7 @@ export function mountHostingPanel(
       await run();
       setNotice(done, "ok");
     } catch (error) {
-      setNotice(errorText(error, "操作失败，请稍后重试"), "error");
+      setNotice(userErrorMessage(error, "操作失败，请稍后重试。"), "error");
     } finally {
       const next = new Set(busyIds);
       next.delete(id);
@@ -706,7 +704,7 @@ export function mountHostingPanel(
       dialogCharacters = await api.characters();
     } catch (error) {
       dialogCharacters = [];
-      dialogError = errorText(error, "读取角色失败，请稍后重试");
+      dialogError = userErrorMessage(error, "读取角色失败，请稍后重试。");
     }
     if (dialogOpen) render();
   }
@@ -741,7 +739,7 @@ export function mountHostingPanel(
       await load(true);
     } catch (error) {
       dialogBusy = false;
-      dialogError = errorText(error, "保存失败，请稍后重试");
+      dialogError = userErrorMessage(error, "保存失败，请稍后重试。");
       render();
     }
   }
@@ -765,8 +763,13 @@ export function mountHostingPanel(
       if (undoId) { void applyDeathFix(undoId, "undo"); return; }
       const copyId = pick("data-kc-fix-copy");
       if (copyId) {
-        const text = deathDialog.detail?.report.fixes.find((fix) => fix.id === copyId)?.to ?? "";
-        void navigator.clipboard?.writeText(text).catch(() => undefined);
+        const dialog = deathDialog;
+        const text = dialog.detail?.report.fixes.find((fix) => fix.id === copyId)?.to ?? "";
+        void copyText(root.ownerDocument, text).then((copied) => {
+          if (deathDialog !== dialog) return;
+          const button = target.closest<HTMLElement>("[data-kc-fix-copy]");
+          if (button) button.textContent = copied ? "已复制" : "请手动复制";
+        });
         return;
       }
       if (target.closest("[data-kc-death-close]") || target.matches("[data-kc-death-overlay]")) { closeDeaths(); return; }

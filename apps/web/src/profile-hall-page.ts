@@ -1,4 +1,5 @@
 import { authStore, type AuthStore, type AuthStoreState } from './auth/store';
+import { userErrorMessage } from './request-error';
 import { mountSiteNav, siteNavMarkup } from './nav';
 import { HallApiError, normalizeShareCode, profileHallApi, type SharedProfileDetail, type SharedProfilePage, type SharedProfileQuery } from './profile-hall-api';
 import { isLocalDemoMode } from './demo-mode';
@@ -17,14 +18,13 @@ function signedIn(state: Readonly<AuthStoreState>): string | null {
   return state.status === 'active' || state.status === 'pending' ? state.user.id : null;
 }
 
-function errorText(error: unknown): string {
+function errorText(error: unknown, fallback: string): string {
   if (error instanceof HallApiError) {
     if (error.status === 404) return '这套共享配置已撤回或不存在。';
     if (error.code === 'KE_PROFILE_LIMIT_REACHED') return '该角色的方案已满 20 套。选择其他角色，或先删除一套已有方案。';
     if (error.code === 'KE_COPY_REQUEST_CONFLICT') return '上次复制请求无法继续，请使用新的复制请求重试。';
-    return error.message;
   }
-  return '网络连接失败，请重试。';
+  return userErrorMessage(error, fallback);
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, className = '', content = ''): HTMLElementTagNameMap[K] {
@@ -214,7 +214,7 @@ export function mountProfileHall(root: HTMLElement, store: SessionStore = authSt
       renderList();
     } catch (error) {
       if (!valid(token) || seq !== listSeq || sessionError(error)) return;
-      status.replaceChildren(doc.createTextNode(`${errorText(error)} `), button(doc, '重新加载', 'retryList'));
+      status.replaceChildren(doc.createTextNode(`${errorText(error, '配置列表暂时无法加载，请重试。')} `), button(doc, '重新加载', 'retryList'));
     }
   }
   function renderDetail(): void {
@@ -271,7 +271,7 @@ export function mountProfileHall(root: HTMLElement, store: SessionStore = authSt
       detailPanel.scrollIntoView?.({ block: 'start' });
     } catch (error) {
       if (!valid(token) || seq !== detailSeq || sessionError(error)) return;
-      status.replaceChildren(doc.createTextNode(`${errorText(error)} `), button(doc, '重试查询', 'retryDetail', String(idOrCode)));
+      status.replaceChildren(doc.createTextNode(`${errorText(error, '暂时无法读取这套配置，请重试。')} `), button(doc, '重试查询', 'retryDetail', String(idOrCode)));
     }
   }
   function renderCopy(message = ''): void {
@@ -309,7 +309,7 @@ export function mountProfileHall(root: HTMLElement, store: SessionStore = authSt
       renderCopy();
     } catch (error) {
       if (!valid(token) || seq !== copySeq || sessionError(error)) return;
-      copyPanel.textContent = errorText(error);
+      copyPanel.textContent = errorText(error, '暂时无法读取角色或配置，请重试。');
       copyPanel.append(button(doc, '重试', 'copy', String(source)));
     }
   }
@@ -346,7 +346,7 @@ export function mountProfileHall(root: HTMLElement, store: SessionStore = authSt
       if (error instanceof HallApiError && error.code === 'KE_COPY_REQUEST_CONFLICT') {
         pendingCopy = { ...pendingCopy!, requestId: crypto.randomUUID() };
       }
-      renderCopy(errorText(error));
+      renderCopy(errorText(error, '复制配置失败，请稍后重试。'));
       copyPanel.querySelector<HTMLButtonElement>('[data-copy-confirm]')!.dataset.copyRetry = '';
       copyPanel.querySelector<HTMLButtonElement>('[data-copy-confirm]')!.textContent = '重试复制';
     }
@@ -384,7 +384,7 @@ export function mountProfileHall(root: HTMLElement, store: SessionStore = authSt
       item.liked_by_me = result.liked; item.like_count = result.like_count;
       if (detail?.id === id) { detail.liked_by_me = result.liked; detail.like_count = result.like_count; }
       renderList(); renderDetail();
-    } catch (error) { if (!valid(token) || sessionError(error)) return; status.textContent = errorText(error); }
+    } catch (error) { if (!valid(token) || sessionError(error)) return; status.textContent = errorText(error, '暂时无法更新点赞，请重试。'); }
   }
   async function withdrawFromHall(id: number, control: HTMLElement): Promise<void> {
     if (!account || !window.confirm('撤回后，其他玩家将无法查看或复制这套配置；已复制的方案不受影响。确定撤回吗？')) return;
@@ -399,7 +399,7 @@ export function mountProfileHall(root: HTMLElement, store: SessionStore = authSt
       void loadList('共享配置已撤回。可以在“我的配置”中重新发布。');
     } catch (error) {
       if (!valid(token) || sessionError(error)) return;
-      status.textContent = errorText(error);
+      status.textContent = errorText(error, '共享配置未能撤回，请重试。');
     } finally {
       if (control instanceof (doc.defaultView?.HTMLButtonElement ?? HTMLButtonElement)) control.disabled = false;
     }

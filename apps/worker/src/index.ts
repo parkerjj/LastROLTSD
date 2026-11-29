@@ -14,10 +14,11 @@ import { registerAdminRoutes } from './routes/admin';
 import { runRetention } from './services/retention';
 import { runMarketRetention } from './db/market-retention';
 import { MARKET_RETENTION_MS } from './domain/retention';
-import { logError, logInfo, recordMetric } from './observability';
+import { logError, logInfo, type LogContext } from './observability';
 import { registerAssetRoute } from './routes/assets';
 import { withSearchCache } from './middleware/search-cache';
-import { registerCorsMiddleware, withCorsHeaders } from './middleware/cors';
+import { registerCorsMiddleware, withCorsHeaders, withPublicApiCors } from './middleware/cors';
+import { jsonError, logRequestError, recordRequestOutcome, requestId, withRequestId } from './middleware/errors';
 import { createGuestbookRepository } from './db/guestbook-repository';
 import { registerGuestbookRoutes } from './routes/guestbook';
 import { createUploadHandler } from './services/upload-handler';
@@ -76,25 +77,58 @@ import type { CommerceSetupDiagnostic } from './commerce/diagnostics';
 export type WorkerBindings = AppEnv;
 export type WorkerVariables = { requestId: string };
 
+function matchedRoute(request: { routePath: string; path: string }): string {
+  return request.routePath === '*' || request.routePath === '/*' ? request.path : request.routePath;
+}
+
+function failureResponse(request: Request, status: 404 | 500): Response {
+  const path = new URL(request.url).pathname;
+  const id = requestId(request);
+  const code = status === 404 ? 'not_found' : 'internal_error';
+  const reading = request.method === 'GET' || request.method === 'HEAD';
+  const operation = path === '/api/v1/status' ? '读取市场更新状态'
+    : path === '/api/v1/options' ? '加载物品词条筛选项'
+    : path === '/api/v1/items' ? '查询物品'
+    : path.startsWith('/api/v1/market/') ? '查询市场数据'
+    : path.startsWith('/api/v1/commerce/quotes') ? '生成购买报价'
+    : path.startsWith('/api/v1/commerce/orders') ? (reading ? '读取购买记录' : '确认订单')
+    : path.startsWith('/api/v1/ke/') ? '完成这次 KoreEngine 操作'
+    : path.startsWith('/api/v1/admin/') ? '完成这次管理操作'
+    : reading ? '读取所需内容' : '处理这次提交';
+  const message = status === 404 ? '找不到所请求的内容，链接可能已失效。请从原页面重新打开。'
+    : reading ? `暂时无法${operation}。请刷新页面后重试。`
+    : `暂时无法${operation}。请刷新页面确认当前状态，再决定是否重试。`;
+  if (!path.startsWith('/api/') && request.headers.get('accept')?.includes('text/html')) {
+    const title = status === 404 ? '找不到页面' : '页面加载失败';
+    const body = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title} · LTSD</title><main><h1>${title}</h1><p>${message}</p><p><a href="/">返回 LTSD 首页</a></p><p>请求编号 ${id}</p></main></html>`;
+    return new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-request-id': id } });
+  }
+  return jsonError(code, message, status, id, { retryable: status === 500 && reading });
+}
+
 export function createApp(env: AppEnv, injectedDatabase?: MysqlDatabase, context?: Pick<ExecutionContext, 'waitUntil'>): Hono<{ Bindings: WorkerBindings; Variables: WorkerVariables }> {
   const app = new Hono<{ Bindings: WorkerBindings; Variables: WorkerVariables }>();
   const database = injectedDatabase ?? createWorkerDatabase(env);
   const wakeMail = createMailWake(env.MAIL_QUEUE, context ? (promise) => context.waitUntil(promise) : undefined);
   registerCorsMiddleware(app);
+  app.onError((error, c) => {
+    logRequestError('lastroweb.unhandled_request_failure', error, c.req.raw, { route: matchedRoute(c.req), status: 500 });
+    return failureResponse(c.req.raw, 500);
+  });
+  app.notFound((c) => failureResponse(c.req.raw, 404));
   app.use('*', async (c, next) => {
     const started = Date.now();
-    const requestId = c.req.header('cf-ray') ?? crypto.randomUUID();
-    c.set('requestId', requestId);
-    c.header('x-request-id', requestId);
-    try {
-      await next();
-    } finally {
-      const declaredBytes = Number(c.req.header('content-length') ?? 0);
-      recordMetric({ requestId, route: c.req.path, status: c.res.status, elapsedMs: Date.now() - started, ...(Number.isFinite(declaredBytes) && declaredBytes > 0 ? { bodyBytes: declaredBytes } : {}) });
-    }
+    const id = requestId(c.req.raw);
+    c.set('requestId', id);
+    c.header('x-request-id', id);
+    await next();
+    const response = c.res;
+    recordRequestOutcome(c.req.raw, response, started, matchedRoute(c.req));
+    const withId = withRequestId(response, id);
+    if (withId !== response) c.res = withId;
   });
 
-  app.get('/api/health', async (c) => c.json(await healthPayload(env, database), 200, { 'cache-control': 'no-store' }));
+  app.get('/api/health', async (c) => c.json(await healthPayload(env, database, c.req.raw), 200, { 'cache-control': 'no-store' }));
   app.get('/ke/buy', async (c) => renderCommerceHtml(c.req.raw, env, database));
   registerAssetRoute(app);
   registerLastroAccountRoute(app);
@@ -283,8 +317,12 @@ export function createApp(env: AppEnv, injectedDatabase?: MysqlDatabase, context
     registerCommerceOrderRoute(app, { setup: () => null, ...setupUnavailable });
   }
 
-  (app as any).get('*', async (c: any) => {
-    if (env.ASSETS) return (env.ASSETS as any).fetch(c.req.raw);
+  app.get('*', async (c) => {
+    if (env.ASSETS) {
+      const response = await env.ASSETS.fetch(c.req.raw);
+      if (response.status === 404 && (c.req.path.startsWith('/api/') || c.req.header('accept')?.includes('text/html'))) return c.notFound();
+      return response;
+    }
     return c.notFound();
   });
 
@@ -293,93 +331,109 @@ export function createApp(env: AppEnv, injectedDatabase?: MysqlDatabase, context
 
 export default {
   async fetch(request: Request, bindings: Record<string, unknown>, context?: Pick<ExecutionContext, 'waitUntil'>): Promise<Response> {
+    const started = Date.now();
+    const url = new URL(request.url);
     let env: AppEnv;
     try {
       env = resolveAppEnv(bindings);
     } catch (error) {
-      const accountResponse = authEnvResolutionFailureResponse(request);
-      if (accountResponse) return accountResponse;
-      throw error;
+      logRequestError('lastroweb.worker_config_error', error, request);
+      const response = authEnvResolutionFailureResponse(request) ?? failureResponse(request, 500);
+      recordRequestOutcome(request, response, started, url.pathname);
+      return withPublicApiCors(url.pathname, response);
     }
-    const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/api/v1/market/search' && hasMysqlConnection(env)) {
       return fetchSearch(request, url, env, context);
     }
     // A Worker socket belongs to the invocation that opened it.
-    const database = createWorkerDatabase(env);
+    let database: MysqlDatabase | undefined;
     try {
+      database = createWorkerDatabase(env);
       if (request.method === 'POST' && url.pathname === '/api/v1/market/upload' && database) {
         return await fetchUpload(request, env, database);
       }
       return await createApp(env, database, context).fetch(request);
+    } catch (error) {
+      logRequestError('lastroweb.unhandled_request_failure', error, request, { status: 500 });
+      const response = failureResponse(request, 500);
+      recordRequestOutcome(request, response, started, url.pathname);
+      return withPublicApiCors(url.pathname, response);
     } finally {
-      await database?.close();
+      await closeRequestDatabase(database, request);
     }
   },
-  async queue(batch: { messages: readonly SnapshotQueueMessage[] }, bindings: Record<string, unknown>): Promise<void> {
-    const env = resolveAppEnv(bindings);
-    if (batch.messages.length > 0 && batch.messages.every((message) => isMailWakeMessage(message.body))) {
-      await consumeMailWakeBatch(batch.messages, env);
-      return;
-    }
-    const database = createWorkerDatabase(env);
-    if (!database) throw new Error('MySQL connection is required for snapshot jobs');
-    try {
-      await consumeSnapshotBatch(batch.messages, env, createSnapshotRepository(database));
-    } finally {
-      await database.close();
-    }
+  queue(batch: { messages: readonly SnapshotQueueMessage[]; queue?: string }, bindings: Record<string, unknown>): Promise<void> {
+    return observeJob('queue', { queue: batch.queue, batch_size: batch.messages.length }, () => consumeQueue(batch.messages, bindings));
   },
-  async scheduled(event: ScheduledEvent, bindings: Record<string, unknown>): Promise<void> {
-    const env = resolveAppEnv(bindings);
-    if (event.cron === '*/2 * * * *') {
-      await runAuthCronTick(env);
-      return;
-    }
-    // The two-minute trigger was observed registered but never invoked, while this per-minute
-    // trigger runs reliably. The account tick rides on it; it is isolated from snapshot work.
-    if (event.cron === '* * * * *') {
-      try {
-        await runAuthCronTick(env);
-      } catch {
-        // Already logged by runAuthCronTick; the snapshot wakeup below must still run.
-      }
-      try {
-        await runCommerceCronTick(env);
-      } catch {
-        // Commerce retries are isolated; snapshot work and auth remain independent.
-      }
-    }
-    const database = createWorkerDatabase(env);
-    if (!database) return;
-    try {
-      if (event.cron === '* * * * *') await processSnapshotWakeup(env, createSnapshotRepository(database));
-      else if (event.cron === '*/5 * * * *') {
-        const now = Date.now();
-        try {
-          await createSnapshotRepository(database).cleanup(now);
-          await createKeRepository(database).cleanup(now);
-        } finally {
-          // 托管的故障转移/资格扫描/队列兜底独立执行并自己吞掉错误，不影响其余清理。
-          await runHostedTick(env, database, () => now);
-          // 操作日志的 180 天清理独立执行：前面的清理失败不能让它永远跑不到；它自身失败只记录，不影响任务结果。
-          try {
-            await createActivityRepository(database).cleanup(now - ACTIVITY_RETENTION_MS, 1000);
-          } catch (error) {
-            logError('lastroweb.activity_cleanup_failed', error, mysqlErrorContext(error));
-          }
-        }
-      } else {
-        const now = Date.now();
-        const history = await runRetention(now, { chunkSize: 500 }, createMysqlRepository(database));
-        const market = await runMarketRetention(now, database);
-        logInfo('lastroweb.market_retention', { ...history, ...market, history_cutoff: now - MARKET_RETENTION_MS });
-      }
-    } finally {
-      await database.close();
-    }
+  scheduled(event: ScheduledEvent, bindings: Record<string, unknown>): Promise<void> {
+    return observeJob('scheduled', { cron: event.cron, scheduled_at: event.scheduledTime }, () => runScheduledJob(event, bindings));
   },
 };
+
+async function observeJob(kind: 'queue' | 'scheduled', context: LogContext, run: () => Promise<void>): Promise<void> {
+  const started = Date.now();
+  try {
+    await run();
+  } catch (error) {
+    logError(`lastroweb.${kind}_failed`, error, { ...context, elapsed_ms: Date.now() - started });
+    throw error;
+  }
+  logInfo(`lastroweb.${kind}_completed`, { ...context, elapsed_ms: Date.now() - started });
+}
+
+async function consumeQueue(messages: readonly SnapshotQueueMessage[], bindings: Record<string, unknown>): Promise<void> {
+  const env = resolveAppEnv(bindings);
+  if (messages.length > 0 && messages.every((message) => isMailWakeMessage(message.body))) {
+    await consumeMailWakeBatch(messages, env);
+    return;
+  }
+  const database = createWorkerDatabase(env);
+  if (!database) throw new Error('MySQL connection is required for snapshot jobs');
+  try {
+    await consumeSnapshotBatch(messages, env, createSnapshotRepository(database));
+  } finally {
+    await database.close();
+  }
+}
+
+async function runScheduledJob(event: ScheduledEvent, bindings: Record<string, unknown>): Promise<void> {
+  const env = resolveAppEnv(bindings);
+  if (event.cron === '*/2 * * * *') {
+    await runAuthCronTick(env);
+    return;
+  }
+  if (event.cron === '* * * * *') {
+    // Keep the snapshot wakeup independent, including failures during another job's setup or cleanup.
+    await runAuthCronTick(env).catch((error: unknown) => logError('lastroweb.auth_cron_tick_failed', error, { cron: event.cron }));
+    await runCommerceCronTick(env).catch((error: unknown) => logError('lastroweb.commerce_cron_tick_failed', error, { cron: event.cron }));
+  }
+  const database = createWorkerDatabase(env);
+  if (!database) return;
+  try {
+    if (event.cron === '* * * * *') await processSnapshotWakeup(env, createSnapshotRepository(database));
+    else if (event.cron === '*/5 * * * *') {
+      const now = Date.now();
+      try {
+        await createSnapshotRepository(database).cleanup(now);
+        await createKeRepository(database).cleanup(now);
+      } finally {
+        await runHostedTick(env, database, () => now);
+        try {
+          await createActivityRepository(database).cleanup(now - ACTIVITY_RETENTION_MS, 1000);
+        } catch (error) {
+          logError('lastroweb.activity_cleanup_failed', error, mysqlErrorContext(error));
+        }
+      }
+    } else {
+      const now = Date.now();
+      const history = await runRetention(now, { chunkSize: 500 }, createMysqlRepository(database));
+      const market = await runMarketRetention(now, database);
+      logInfo('lastroweb.market_retention', { ...history, ...market, history_cutoff: now - MARKET_RETENTION_MS });
+    }
+  } finally {
+    await database.close();
+  }
+}
 
 /** One account background tick: send at most one ready mail, otherwise one capped cleanup batch. */
 async function runAuthCronTick(env: AppEnv): Promise<void> {
@@ -404,7 +458,7 @@ async function runAuthCronTick(env: AppEnv): Promise<void> {
     }
   } catch (error) {
     logError('lastroweb.auth_job_failed', error, mysqlErrorContext(error));
-    throw new Error('auth background job failed');
+    throw new Error('auth background job failed', { cause: error });
   } finally {
     await database.close();
   }
@@ -414,14 +468,11 @@ async function runAuthCronTick(env: AppEnv): Promise<void> {
 // database and closes it after receipt, including on every error path.
 export async function fetchUpload(request: Request, env: AppEnv, database: MysqlDatabase): Promise<Response> {
   const started = Date.now();
-  const requestId = request.headers.get('cf-ray') ?? crypto.randomUUID();
+  const id = requestId(request);
   const repository = createMysqlRepository(database, env.CURSOR_SECRET);
-  const response = withCorsHeaders(await uploadResponse(request, env, repository, undefined, createUploadHandler(database, env), requestId));
-  response.headers.set('x-request-id', requestId);
-  const declaredBytes = Number(request.headers.get('content-length') ?? 0);
-  recordMetric({ requestId, route: '/api/v1/market/upload', status: response.status, elapsedMs: Date.now() - started,
-    ...(Number.isFinite(declaredBytes) && declaredBytes > 0 ? { bodyBytes: declaredBytes } : {}) });
-  return response;
+  const response = await uploadResponse(request, env, repository, undefined, createUploadHandler(database, env), id);
+  recordRequestOutcome(request, response, started, '/api/v1/market/upload');
+  return withCorsHeaders(withRequestId(response, id));
 }
 
 const itemIdsCache = new WeakMap<object, Promise<ReadonlySet<number>>>();
@@ -486,9 +537,7 @@ async function loadCatalogItemIds(assets: AppEnv['ASSETS']): Promise<ReadonlySet
 // The hot search path reuses this handler instead of rebuilding every Hono route.
 async function fetchSearch(request: Request, url: URL, env: AppEnv, context?: Pick<ExecutionContext, 'waitUntil'>): Promise<Response> {
   const started = Date.now();
-  const requestId = request.headers.get('cf-ray') ?? crypto.randomUUID();
   let response: Response;
-  let errorLogged = false;
   try {
     response = await withSearchCache(request, url, env, async () => {
       const database = createWorkerDatabase(env)!;
@@ -497,15 +546,21 @@ async function fetchSearch(request: Request, url: URL, env: AppEnv, context?: Pi
         // CORS 头必须在进入缓存前写入，否则 HIT 响应不带 access-control-allow-origin。
         return withCorsHeaders(await searchResponse(request, createMysqlRepository(database, env.CURSOR_SECRET), env.CURSOR_SECRET, false));
       } finally {
-        await database.close();
+        await closeRequestDatabase(database, request);
       }
     }, context);
   } catch (error) {
-    errorLogged = true;
-    logError('lastroweb.search_error', error, { request_id: requestId, route: url.pathname });
-    response = withCorsHeaders(new Response('Internal Server Error', { status: 500, headers: { 'content-type': 'text/plain; charset=UTF-8', 'cache-control': 'no-store' } }));
+    logRequestError('lastroweb.search_error', error, request, { status: 500 });
+    response = withCorsHeaders(failureResponse(request, 500));
   }
-  response.headers.set('x-request-id', requestId);
-  if (!errorLogged) recordMetric({ requestId, route: url.pathname, status: response.status, elapsedMs: Date.now() - started });
-  return response;
+  recordRequestOutcome(request, response, started, url.pathname);
+  return withRequestId(response, requestId(request));
+}
+
+async function closeRequestDatabase(database: MysqlDatabase | undefined, request: Request): Promise<void> {
+  try {
+    await database?.close();
+  } catch (error) {
+    logRequestError('lastroweb.request_database_close_failed', error, request);
+  }
 }

@@ -9,6 +9,8 @@ import {
 } from "@lastroweb/commerce";
 import { siteNavMarkup, mountSiteNav } from "./nav";
 import { authApi } from "./auth/api";
+import { RequestError, userErrorMessage } from "./request-error";
+import { copyText } from "./clipboard";
 import { authStore } from "./auth/store";
 import type {
   CommerceApi,
@@ -321,11 +323,6 @@ function renderAccountPreview(
   };
 }
 
-function quoteMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return "购买服务暂时不可用，请稍后重试";
-}
-
 function buildNormalSelection(
   slotMode: "add" | "renew",
   slotQuantity: string,
@@ -452,6 +449,7 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
   let view: "buy" | "orders" = "buy";
   let alignOpen = false;
   let promotionApplied = false;
+  let promotionRejected = false;
   let previewExpanded = false;
   let historyLoading = false;
   let historyLoaded = false;
@@ -796,7 +794,7 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
         <div class="commerce-pay-info"><b>付款限时 30 分钟</b><p>确认后订单内容固定不可修改；权益由服务器在收款后自动发放，无需联系客服。</p></div>
         <button type="button" class="commerce-pay-button" data-focus-key="commerce-pay" data-action="pay" ${orderBusy || quoteBusy ? "disabled" : ""}>${orderBusy ? "正在创建订单…" : `去付款 · ${selected}`}</button>
       </div>
-      ${errorMessage ? `<p class="commerce-error" role="alert">${escapeHtml(errorMessage)}</p>` : ""}
+      ${renderPurchaseError()}
       ${orderMessage ? `<p class="commerce-success" role="status">${escapeHtml(orderMessage)}</p>` : ""}
     </section>`;
   }
@@ -935,7 +933,7 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
       historyLoaded = true;
       if (!selectedOrderId && historyPage.items.length) void openOrder(historyPage.items[0]!.orderId);
     } catch (error) {
-      historyError = quoteMessage(error);
+      historyError = userErrorMessage(error, "暂时无法读取购买记录，请稍后重试。");
     } finally {
       historyLoading = false;
       render("commerce-history-title");
@@ -952,7 +950,7 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
     try {
       selectedOrder = await api.getOrder(orderId, statusOnly ? { statusOnly: true } : undefined);
     } catch (error) {
-      orderDetailError = quoteMessage(error);
+      orderDetailError = userErrorMessage(error, "暂时无法读取订单详情，请稍后重试。");
     } finally {
       orderDetailLoading = false;
       render("commerce-history-title");
@@ -1028,7 +1026,7 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
       </div>
       ${selectionOverLimit ? `<p class="commerce-selection-limit-error" data-selection-limit-error role="alert">${selectionLimitMessage()}</p>` : ""}
       <div class="commerce-mobile-bar"><div><b>${formatCents(totals.total)}</b><span>${selection.length} 项${totals.saved > 0n ? ` · 已省 ${formatCents(totals.saved)}` : ""}</span></div><button type="button" data-action="review" ${!canPurchase || selection.length === 0 || selectionOverLimit || quoteBusy || orderBusy ? "disabled" : ""}>去确认</button></div>
-      ${!currentQuote && errorMessage ? `<p class="commerce-error" role="alert">${escapeHtml(errorMessage)}</p>` : ""}
+      ${!currentQuote ? renderPurchaseError() : ""}
       ${renderFoot()}
       ${renderAlignDialog(now, alignAmount)}
     </div>
@@ -1067,6 +1065,19 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
     previewExpanded = false;
   }
 
+  function renderPurchaseError(): string {
+    if (!errorMessage) return "";
+    const remove = promotionRejected
+      ? '<button type="button" class="commerce-button" data-action="remove-promo" data-focus-key="remove-promo">移除优惠码</button>'
+      : "";
+    return `<p class="commerce-error" role="alert">${escapeHtml(errorMessage)}</p>${remove}`;
+  }
+
+  function setPurchaseError(error: unknown, fallback: string): void {
+    promotionRejected = error instanceof RequestError && error.code === "COMMERCE_PROMOTION_FIRST_ORDER_ONLY";
+    errorMessage = userErrorMessage(error, fallback);
+  }
+
   async function requestQuote(selection: CommerceQuoteSelection[]): Promise<void> {
     if (!canPurchase || quoteBusy || orderBusy || selection.length === 0) return;
     if (selectionItemCount(selection) > MAX_SELECTION_ITEMS) {
@@ -1077,6 +1088,7 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
     const requestRevision = ++quoteRevision;
     alignmentNotice = false;
     errorMessage = "";
+    promotionRejected = false;
     orderMessage = "";
     currentQuote = null;
     quoteBusy = true;
@@ -1085,7 +1097,7 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
       const quote = await api.quoteCommerceSelection(selection, promotionCode.trim() || undefined);
       if (requestRevision === quoteRevision) currentQuote = quote;
     } catch (error) {
-      if (requestRevision === quoteRevision) errorMessage = quoteMessage(error);
+      if (requestRevision === quoteRevision) setPurchaseError(error, "暂时无法获取报价，请稍后重试。");
     } finally {
       if (requestRevision === quoteRevision) {
         quoteBusy = false;
@@ -1173,11 +1185,21 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
       render("promo-apply");
       return;
     }
+    if (action === "remove-promo") {
+      promotionCode = "";
+      promotionApplied = false;
+      promotionRejected = false;
+      errorMessage = "";
+      invalidateQuote();
+      render("commerce-review");
+      return;
+    }
     if (action === "copy-promo") {
-      const clipboard = root.ownerDocument.defaultView?.navigator?.clipboard;
-      if (clipboard) void clipboard.writeText(WELCOME_PROMOTION_CODE);
-      target.textContent = "已复制";
-      root.ownerDocument.defaultView?.setTimeout(() => { if (target.isConnected) target.textContent = "复制"; }, 1600);
+      void copyText(root.ownerDocument, WELCOME_PROMOTION_CODE).then((copied) => {
+        if (!target.isConnected) return;
+        target.textContent = copied ? "已复制" : "请手动复制";
+        root.ownerDocument.defaultView?.setTimeout(() => { if (target.isConnected) target.textContent = "复制"; }, 1600);
+      });
       return;
     }
     if (action === "toggle-preview") {
@@ -1251,10 +1273,10 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
           orderMessage = `订单 ${order.orderId} 已创建，支付状态：${order.paymentStatus}。权益发放会由服务器自动处理。`;
         }
       }).catch((error: unknown) => {
-        errorMessage = quoteMessage(error);
+        setPurchaseError(error, "暂时无法创建订单，请稍后重试。");
       }).finally(() => {
         orderBusy = false;
-        render("commerce-review-title");
+        render(promotionRejected ? "remove-promo" : "commerce-review-title");
       });
     }
     if (action === "purchase-history") {
@@ -1279,7 +1301,12 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
       return;
     }
     if (action === "resume-checkout" && selectedOrder?.checkoutUrl) {
-      api.navigateToCheckout(selectedOrder.checkoutUrl);
+      try {
+        api.navigateToCheckout(selectedOrder.checkoutUrl);
+      } catch (error) {
+        orderDetailError = userErrorMessage(error, "暂时无法打开付款页面，请稍后重试。");
+        render("commerce-history-title");
+      }
       return;
     }
     if (action === "refresh-order-status" && returnOrderId) {

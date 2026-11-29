@@ -63,6 +63,6 @@ describe('options route', () => {
     registerOptionsRoute(app, { getOptionDefinitions: async () => { throw Object.assign(new Error('Unknown option version'), { status: 400 }); } } as never);
     const response = await app.request('/api/v1/options?version=missing');
     expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({ error: { code: 'bad_request', message: 'Unknown option version' } });
+    expect(await response.json()).toMatchObject({ error: { code: 'bad_request', message: expect.stringContaining('请刷新页面重新加载') } });
   });
 });

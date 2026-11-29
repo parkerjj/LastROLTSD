@@ -1,5 +1,6 @@
 import { authApi, AuthApiError, type AuthApiClient, type AuthSessionFailure } from './api';
 import type { AccountProfile, AuthSessionResponse, MailAvailability } from './types';
+import { userErrorMessage } from '../request-error';
 
 const AUTH_CHANNEL_NAME = 'ltsd-auth-state-v1';
 const VISIT_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
@@ -356,9 +357,7 @@ function isCsrfFailure(error: unknown): boolean {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof AuthApiError
-    ? error.message
-    : '账号状态暂不可用，请稍后重试';
+  return userErrorMessage(error, '账号状态暂不可用，请稍后重试。', { 503: '账号服务暂不可用' });
 }
 
 function isAuthStateChangedMessage(value: unknown): boolean {

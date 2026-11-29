@@ -1,6 +1,7 @@
 import { JSDOM } from "jsdom";
 import { describe, expect, it, vi } from "vitest";
 import { mountAccountsPage } from "../src/accounts-page";
+import { ApiError } from "../src/api";
 import { track } from "../src/analytics";
 
 vi.mock("../src/analytics", () => ({
@@ -670,7 +671,7 @@ describe("accounts page", () => {
     const api = {
       getAccountStatus: vi
         .fn()
-        .mockRejectedValue(new Error("无法连接 LastRO 官方服务器，请稍后再试")),
+        .mockRejectedValue(new ApiError(502, "无法连接 LastRO 官方服务器，请稍后再试", "upstream_unavailable")),
     };
     const { root, restore } = mount(api, [
       { id: "acc1", password: "p1", addedAt: 1 },
@@ -681,7 +682,7 @@ describe("accounts page", () => {
       const card = root.querySelector('[data-account-card="5:acc1"]')!;
       expect(card.querySelector(".acc-stamp")?.textContent).toBe("查询失败");
       expect(card.querySelector(".acc-note--warn")?.textContent).toContain(
-        "无法连接 LastRO 官方服务器",
+        "LastRO 官方接口暂时无法提供账号状态",
       );
     } finally {
       restore();

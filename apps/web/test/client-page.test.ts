@@ -11,17 +11,16 @@ function mountInJsdom(fetchImpl?: typeof fetch) {
   const written: string[] = [];
   Object.defineProperty(globalThis, 'document', { configurable: true, value: dom.window.document });
   Object.defineProperty(globalThis, 'window', { configurable: true, value: dom.window });
-  Object.defineProperty(globalThis, 'navigator', {
+  Object.defineProperty(dom.window.navigator, 'clipboard', {
     configurable: true,
     value: {
-      clipboard: {
-        writeText: (text: string) => {
-          written.push(text);
-          return Promise.resolve();
-        },
+      writeText: (text: string) => {
+        written.push(text);
+        return Promise.resolve();
       },
     },
   });
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
   Object.defineProperty(globalThis, 'fetch', {
     configurable: true,
     value: fetchImpl ?? vi.fn().mockRejectedValue(new Error('offline')),

@@ -1,4 +1,5 @@
 import { MarketApi } from "./api";
+import { userErrorMessage } from "./request-error";
 import { mountSiteNav, siteNavMarkup } from "./nav";
 import { injectLegalLinksIntoFooters } from "./footer-links";
 import type { SponsorHonorEntry, SponsorSummary } from "./types";
@@ -111,9 +112,9 @@ async function refreshSponsorSummary(root: HTMLElement): Promise<void> {
     const summary = await new MarketApi().getSponsorSummary();
     renderFundCard(summary, incomeEl, monthEl, statusEl, updatedEl);
     renderHonorRoll(honorEl, summary.supporters);
-  } catch {
+  } catch (failure) {
     incomeEl.textContent = "—";
-    statusEl.textContent = "暂时无法获取收入数据，请稍后再试";
+    statusEl.textContent = userErrorMessage(failure, "暂时无法获取收入数据，请稍后再试。");
     updatedEl.textContent = "数据来自爱发电 + Stripe，每分钟自动更新";
     honorEl.innerHTML = "";
     const error = document.createElement("p");

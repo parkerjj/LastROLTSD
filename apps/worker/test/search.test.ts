@@ -79,13 +79,13 @@ describe('search filters', () => {
 
     const invalidOption = await app.request('/api/v1/market/search?option=999:eq:1', { headers: { 'cf-ray': 'request-option' } });
     expect(invalidOption.status).toBe(400);
-    expect(await invalidOption.json()).toEqual({ error: { code: 'bad_request', message: 'Unknown option type: 999', request_id: 'request-option' } });
+    expect(await invalidOption.json()).toEqual({ error: { code: 'bad_request', message: expect.stringContaining('请检查词条筛选项'), request_id: 'request-option' } });
 
     const first = await app.request('/api/v1/market/search?q=%E6%B3%A2%E5%88%A9');
     expect(first.headers.get('cache-control')).toBe('public, max-age=30, s-maxage=30');
     const cursor = (await first.json() as { nextCursor: string }).nextCursor;
     const invalidCursor = await app.request(`/api/v1/market/search?q=%E6%B3%A2%E5%88%A9%E5%B8%BD&cursor=${encodeURIComponent(cursor)}`, { headers: { 'cf-ray': 'request-cursor' } });
     expect(invalidCursor.status).toBe(400);
-    expect(await invalidCursor.json()).toMatchObject({ error: { code: 'bad_request', request_id: 'request-cursor' } });
+    expect(await invalidCursor.json()).toMatchObject({ error: { code: 'bad_request', message: expect.stringContaining('请重新搜索'), request_id: 'request-cursor' } });
   });
 });

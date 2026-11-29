@@ -212,6 +212,58 @@ describe("ke page", () => {
     expect(vi.mocked(fetch).mock.calls.some(([path]) => path === '/api/v1/ke/characters')).toBe(true);
   });
 
+  it("切换角色时显示方案列表的请求编号，且可以点击同一角色重试", async () => {
+    const dom = new JSDOM('<main id="app"></main>', { url: "https://ltsd.ro/ke/my" });
+    vi.stubGlobal("document", dom.window.document);
+    vi.stubGlobal("window", dom.window);
+    let fail = true;
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      if (path === "/ke/options.json") return jsonResponse(PROFILE_OPTIONS);
+      if (path === "/api/v1/ke/characters") return jsonResponse({
+        characters: [
+          { aid: 1, cid: 2, nid: 3, char_name: "第一个角色" },
+          { aid: 1, cid: 4, nid: 3, char_name: "第二个角色" },
+        ],
+      });
+      if (path === "/api/v1/ke/profiles?aid=1&cid=4&nid=3" && fail) {
+        fail = false;
+        return new Response("Internal error", { status: 503, headers: { "x-request-id": "req-profile-list" } });
+      }
+      if (path.startsWith("/api/v1/ke/profiles?")) {
+        return jsonResponse({ profiles: [{ id: 9, name: path.includes("cid=4") ? "第二套方案" : "第一套方案", is_active: false, updated_at: Date.now() }] });
+      }
+      return jsonResponse({});
+    }));
+    const root = dom.window.document.querySelector<HTMLElement>("#app")!;
+    mountKePage(root);
+    await vi.waitFor(() => expect(root.querySelector(".ke-profile-card")?.textContent).toContain("第一套方案"));
+
+    const selectSecond = () => root.querySelector<HTMLButtonElement>('[data-key="1:4:3"]')!.click();
+    selectSecond();
+    await vi.waitFor(() => expect(root.querySelector("#ke-status")?.textContent).toContain("req-profile-list"));
+    expect(root.querySelector(".ke-profile-card")).toBeNull();
+
+    selectSecond();
+    await vi.waitFor(() => expect(root.querySelector(".ke-profile-card")?.textContent).toContain("第二套方案"));
+    expect(root.querySelector("#ke-status")?.textContent).toBe("");
+  });
+
+  it("保存成功后列表刷新失败时仍确认方案已保存", async () => {
+    const { root } = await mountProfileEditor();
+    const fetchMock = vi.mocked(fetch);
+    const originalFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((path, init) => {
+      if (String(path) === "/api/v1/ke/profiles?aid=1&cid=2&nid=3") {
+        return Promise.resolve(new Response(null, { status: 503, headers: { "x-request-id": "req-save-refresh" } }));
+      }
+      return originalFetch(path, init);
+    });
+
+    root.querySelector<HTMLButtonElement>('[data-action="save"]')!.click();
+    await vi.waitFor(() => expect(root.querySelector("#ke-status")?.textContent).toContain("方案已保存。方案列表暂未更新"));
+    expect(root.querySelector("#ke-status")?.textContent).toContain("req-save-refresh");
+  });
+
   it('编辑方案时显示职业中文名和已保存技能名，即使技能不在当前职业列表中', async () => {
     const { root } = await mountProfileEditor();
 

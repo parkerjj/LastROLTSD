@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { AuthFailure } from '../auth/types';
+import { jsonError, logRequestError, requestId } from '../middleware/errors';
 import { KE_STANDALONE_MODULE, type KeEntitlements } from '../ke/entitlements';
 import { APP_FLAG_IOS_ENGINE, APP_FLAG_KEYS } from './repository';
 
@@ -27,29 +28,31 @@ export function registerAppConfigRoutes(app: Hono<any>, env: Pick<AppEnv, 'ADMIN
       const iosEngine = await deps.readFlag(APP_FLAG_IOS_ENGINE);
       if (!iosEngine) return c.json({ iosEngine: false, standalone: false }, 200, NO_STORE);
       return c.json({ iosEngine: true, standalone: await hasStandalone(deps, c.req.raw) }, 200, NO_STORE);
-    } catch {
-      return c.json({ error: { code: 'unavailable', message: '服务暂时不可用' } }, 503, NO_STORE);
+    } catch (error) {
+      const request = c.req.raw;
+      logRequestError('lastroweb.app_config_error', error, request, { status: 503 });
+      return jsonError('unavailable', '应用配置暂时无法读取，请稍后重试', 503, requestId(request), { retryable: true });
     }
   });
 
   const adminAllowed = (secret: string | undefined): boolean => Boolean(env.ADMIN_SECRET && secret && secret === env.ADMIN_SECRET);
-  const notFound = (c: any) => c.json({ error: { code: 'not_found', message: 'Not found', request_id: crypto.randomUUID() } }, 404);
+  const notFound = (request: Request) => jsonError('not_found', 'Not found', 404, requestId(request));
 
   app.get('/api/admin/app-flags/:key', async (c) => {
     const key = c.req.param('key');
-    if (!adminAllowed(c.req.header('x-admin-secret')) || !APP_FLAG_KEYS.includes(key)) return notFound(c);
+    if (!adminAllowed(c.req.header('x-admin-secret')) || !APP_FLAG_KEYS.includes(key)) return notFound(c.req.raw);
     return c.json({ key, enabled: await deps.readFlag(key) }, 200, NO_STORE);
   });
 
   app.put('/api/admin/app-flags/:key', async (c) => {
     const key = c.req.param('key');
-    if (!adminAllowed(c.req.header('x-admin-secret')) || !APP_FLAG_KEYS.includes(key)) return notFound(c);
+    if (!adminAllowed(c.req.header('x-admin-secret')) || !APP_FLAG_KEYS.includes(key)) return notFound(c.req.raw);
     let body: unknown;
     try { body = await c.req.json(); } catch { body = undefined; }
     const fields = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : [];
     const enabled = (body as { enabled?: unknown } | undefined)?.enabled;
     if (fields.length !== 1 || fields[0] !== 'enabled' || typeof enabled !== 'boolean') {
-      return c.json({ error: { code: 'bad_request', message: '请求体必须是 {"enabled": true|false}' } }, 400, NO_STORE);
+      return jsonError('bad_request', '请求体必须是 {"enabled": true|false}', 400, requestId(c.req.raw));
     }
     await deps.writeFlag(key, enabled, deps.now());
     return c.json({ key, enabled }, 200, NO_STORE);

@@ -13,6 +13,7 @@ import { createSessionService } from '../../auth/session-service';
 import type { AuthRuntime, EnabledAuthConfig } from '../../auth/types';
 import { AuthFailure } from '../../auth/types';
 import type { createAuthRepository } from '../../auth/repository';
+import { logRequestError } from '../../middleware/errors';
 import type { KeConfig } from '../config';
 import { base64UrlDecode } from '../crypto';
 import { KeFailure } from '../types';
@@ -30,8 +31,7 @@ const HOSTED_RATE_LIMITS = {
 } as const;
 
 export interface HostedRouterDeps {
-  setup(): { authConfig: EnabledAuthConfig; authRepository: ReturnType<typeof createAuthRepository> } | null;
-  licenseSetup(): Promise<{ authConfig: EnabledAuthConfig; authRepository: ReturnType<typeof createAuthRepository>; keConfig: KeConfig } | null>;
+  licenseSetup(request: Request): Promise<{ authConfig: EnabledAuthConfig; authRepository: ReturnType<typeof createAuthRepository>; keConfig: KeConfig } | null>;
   repository(): HostedRepository | null;
   runtime: AuthRuntime;
   rateLimit(
@@ -137,28 +137,28 @@ function parseJsonObject(bytes: Uint8Array): Record<string, unknown> {
 }
 
 export function registerHostedRoutes(app: Hono<any>, deps: HostedRouterDeps): void {
-  const notify = async (agentIds: readonly string[]): Promise<void> => {
+  const notify = async (request: Request, agentIds: readonly string[]): Promise<void> => {
     if (!deps.notify || agentIds.length === 0) return;
     try {
       await deps.notify(agentIds);
     } catch (error) {
-      deps.log?.('hosted.notify_failed', { error: String(error) });
+      logRequestError('lastroweb.hosted_notify_failed', error, request, { agent_count: agentIds.length });
     }
   };
 
-  const serviceFor = async (): Promise<{ service: HostedService; handlers: NonNullable<Awaited<ReturnType<HostedRouterDeps['licenseSetup']>>> } | null> => {
-    const handlers = await deps.licenseSetup();
+  const serviceFor = async (request: Request): Promise<{ service: HostedService; handlers: NonNullable<Awaited<ReturnType<HostedRouterDeps['licenseSetup']>>> } | null> => {
+    const handlers = await deps.licenseSetup(request);
     const repository = deps.repository();
     if (!handlers || !repository) return null;
     return { service: createHostedService(repository, handlers.keConfig, deps.runtime.now, deps.log), handlers };
   };
 
-  const sessionUser = async (handlers: NonNullable<ReturnType<HostedRouterDeps['setup']>>, request: Request) =>
+  const sessionUser = async (handlers: NonNullable<Awaited<ReturnType<HostedRouterDeps['licenseSetup']>>>, request: Request) =>
     createSessionService(handlers.authRepository, handlers.authConfig, deps.runtime).authenticate(request);
 
   // —— 面板（cookie）——
   app.get('/api/v1/ke/hosted', async (c: any) => {
-    const ctx = await serviceFor();
+    const ctx = await serviceFor(c.req.raw);
     if (!ctx) return deps.unavailable(c);
     try {
       const identity = await sessionUser(ctx.handlers, c.req.raw);
@@ -170,7 +170,7 @@ export function registerHostedRoutes(app: Hono<any>, deps: HostedRouterDeps): vo
   });
 
   app.post('/api/v1/ke/hosted', async (c: any) => {
-    const ctx = await serviceFor();
+    const ctx = await serviceFor(c.req.raw);
     if (!ctx) return deps.unavailable(c);
     try {
       assertTrustedWriteOrigin(c.req.raw, ctx.handlers.authConfig);
@@ -197,14 +197,14 @@ export function registerHostedRoutes(app: Hono<any>, deps: HostedRouterDeps): vo
   const controlActions = [['start', 'start'], ['stop', 'stop'], ['sync-config', 'syncConfig']] as const;
   for (const [path, action] of controlActions) {
     app.post(`/api/v1/ke/hosted/:id/${path}`, async (c: any) => {
-      const ctx = await serviceFor();
+      const ctx = await serviceFor(c.req.raw);
       if (!ctx) return deps.unavailable(c);
       try {
         assertTrustedWriteOrigin(c.req.raw, ctx.handlers.authConfig);
         const identity = await sessionUser(ctx.handlers, c.req.raw);
         await deps.rateLimit(ctx.handlers, { kind: 'session', value: identity.sessionToken }, HOSTED_RATE_LIMITS.control, deps.runtime.now);
         const result = await ctx.service[action](identity.userId, parseInstanceParam(c.req.param('id')));
-        await notify(result.notify);
+        await notify(c.req.raw, result.notify);
         return c.newResponse(null, 204, { 'cache-control': 'no-store' });
       } catch (error) {
         return deps.failure(c, error);
@@ -213,7 +213,7 @@ export function registerHostedRoutes(app: Hono<any>, deps: HostedRouterDeps): vo
   }
 
   app.delete('/api/v1/ke/hosted/:id', async (c: any) => {
-    const ctx = await serviceFor();
+    const ctx = await serviceFor(c.req.raw);
     if (!ctx) return deps.unavailable(c);
     try {
       assertTrustedWriteOrigin(c.req.raw, ctx.handlers.authConfig);
@@ -232,7 +232,7 @@ export function registerHostedRoutes(app: Hono<any>, deps: HostedRouterDeps): vo
     handler: (service: HostedService, agent: Awaited<ReturnType<HostedService['authenticateAgent']>>, c: any, body: Record<string, unknown>) => Promise<Response>,
   ): void => {
     app[method](path, async (c: any) => {
-      const ctx = await serviceFor();
+      const ctx = await serviceFor(c.req.raw);
       if (!ctx) return deps.unavailable(c);
       try {
         const bytes = await readBodyBytes(c.req.raw);
@@ -252,7 +252,7 @@ export function registerHostedRoutes(app: Hono<any>, deps: HostedRouterDeps): vo
 
   // WebSocket 推送（Hibernation DO）：握手同样要签名（GET，空 body）。未启用 DO 时返回 501，agent 自动退回轮询。
   app.get('/api/v1/ke/agent/ws', async (c: any) => {
-    const ctx = await serviceFor();
+    const ctx = await serviceFor(c.req.raw);
     if (!ctx) return deps.unavailable(c);
     try {
       const url = new URL(c.req.url);
@@ -282,7 +282,7 @@ export function registerHostedRoutes(app: Hono<any>, deps: HostedRouterDeps): vo
 
   agentRoute('post', '/api/v1/ke/agent/instances/:id/report', async (service, agent, c, body) => {
     const result = await service.report(agent, parseInstanceParam(c.req.param('id')), parseReportInput(body));
-    await notify(result.notify);
+    await notify(c.req.raw, result.notify);
     return c.newResponse(null, 204, { 'cache-control': 'no-store' });
   });
 

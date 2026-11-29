@@ -53,4 +53,14 @@ describe('static browser catalog', () => {
     await expect(load()).resolves.toEqual({ version: 'v1', descriptions: [] });
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
+
+  it('retries a required item catalog after a transient failure', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response('Unavailable', { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ version: 'v1', items: catalog }));
+    const load = createCatalogLoader(fetcher);
+
+    await expect(load()).rejects.toBeInstanceOf(Error);
+    await expect(load()).resolves.toEqual({ version: 'v1', items: catalog });
+  });
 });

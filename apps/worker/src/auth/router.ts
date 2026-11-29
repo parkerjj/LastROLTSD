@@ -1,8 +1,7 @@
 import type { Hono } from 'hono';
 import type { MysqlDatabase } from '../db/mysql-client';
 import type { AppEnv } from '../env';
-import { jsonError, requestId } from '../middleware/errors';
-import { logError } from '../observability';
+import { jsonError, logRequestError, requestId } from '../middleware/errors';
 import { readAuthJson } from './body';
 import { avatarResponse } from './avatar';
 import { assertCsrf, assertTrustedWriteOrigin, issueCsrf } from './csrf';
@@ -57,7 +56,7 @@ function jsonFailure(c: any, code: string, message: string, status: AuthFailureS
   const id = typeof contextRequestId === 'string' && contextRequestId.length > 0
     ? contextRequestId
     : requestId(c.req.raw);
-  return jsonError(code, message, status, id);
+  return jsonError(code, message, status, id, status === 503 ? { retryable: true } : {});
 }
 
 function notFound(c: any): Response {
@@ -65,12 +64,15 @@ function notFound(c: any): Response {
 }
 
 function unavailable(c: any): Response {
-  return jsonFailure(c, 'AUTH_UNAVAILABLE', '账号服务暂不可用', 503);
+  return jsonFailure(c, 'AUTH_UNAVAILABLE', '账号服务暂不可用，请稍后重试', 503);
 }
 
 function routeFailure(c: any, error: unknown): Response {
-  return error instanceof AuthFailure
-    ? jsonFailure(c, error.code, error.publicMessage, error.status)
+  const status = error instanceof AuthFailure ? error.status : 503;
+  const code = error instanceof AuthFailure ? error.code : 'AUTH_UNAVAILABLE';
+  if (status >= 500) logRequestError('lastroweb.auth_error', error, c.req.raw, { code, status });
+  return error instanceof AuthFailure && error.code !== 'AUTH_UNAVAILABLE'
+    ? jsonFailure(c, code, error.publicMessage, error.status)
     : unavailable(c);
 }
 
@@ -196,16 +198,17 @@ export function authEnvResolutionFailureResponse(request: Request): Response | n
     });
   }
 
-  const response = jsonError('AUTH_UNAVAILABLE', '账号服务暂不可用', 503, id);
+  const response = jsonError('AUTH_UNAVAILABLE', '账号服务暂不可用，请稍后重试', 503, id, { retryable: true });
   response.headers.set('x-request-id', id);
   return response;
 }
 
-function enabledConfig(env: AppEnv & AuthBindings) {
+function enabledConfig(env: AppEnv & AuthBindings, request: Request) {
   try {
     const config = resolveAuthConfig(env);
     return config.enabled ? config : null;
-  } catch {
+  } catch (error) {
+    logRequestError('lastroweb.auth_error', error, request, { operation: 'resolve_auth_config', code: 'AUTH_UNAVAILABLE', status: 503 });
     return null;
   }
 }
@@ -220,8 +223,8 @@ export function registerAuthRoutes(
   const recorder = activity
     ?? (database ? createActivityRecorder(createActivityRepository(database), env.ENVIRONMENT) : NOOP_ACTIVITY_RECORDER);
   let repository: ReturnType<typeof createAuthRepository> | null = null;
-  const requestConfig = () => {
-    const config = enabledConfig(env);
+  const requestConfig = (request: Request) => {
+    const config = enabledConfig(env, request);
     if (config && database && !repository) {
       repository = createAuthRepository(database, mailRepositoryOptions(config));
     }
@@ -245,7 +248,7 @@ export function registerAuthRoutes(
   ]);
 
   app.get('/api/v1/auth/csrf', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config) return unavailable(c);
     try {
       const result = await issueCsrf(c.req.raw, config, 'anonymous', undefined, runtime ? () => runtime.now() : undefined);
@@ -254,13 +257,12 @@ export function registerAuthRoutes(
         ...(result.cookie ? { 'set-cookie': result.cookie } : {}),
       });
     } catch (error) {
-      if (error instanceof AuthFailure) return jsonFailure(c, error.code, error.publicMessage, error.status);
-      return unavailable(c);
+      return routeFailure(c, error);
     }
   });
 
   app.post('/api/v1/auth/register', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config || !repository) return unavailable(c);
     try {
       const body = await readAuthJson(c.req.raw, AVATAR_JSON_LIMIT);
@@ -330,12 +332,12 @@ export function registerAuthRoutes(
         requestId: requestId(request),
       });
     } catch (error) {
-      logError('lastroweb.activity_log_error', error, { event: 'LOGIN' });
+      logRequestError('lastroweb.activity_log_error', error, request, { event: 'LOGIN' });
     }
   }
 
   app.post('/api/v1/auth/login', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config || !repository) return unavailable(c);
     let loginEmail: unknown;
     try {
@@ -374,7 +376,7 @@ export function registerAuthRoutes(
   });
 
   app.get('/api/v1/auth/me', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config || !repository) return unavailable(c);
     try {
       const service = createSessionService(repository, config, authRuntime);
@@ -386,7 +388,7 @@ export function registerAuthRoutes(
   });
 
   app.post('/api/v1/auth/session/refresh', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config || !repository) return unavailable(c);
     try {
       await readEmptyAuthBody(c.req.raw);
@@ -403,7 +405,7 @@ export function registerAuthRoutes(
   });
 
   app.post('/api/v1/auth/logout', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config || !repository) return unavailable(c);
     try {
       await readEmptyAuthBody(c.req.raw);
@@ -424,7 +426,7 @@ export function registerAuthRoutes(
   });
 
   app.post('/api/v1/auth/logout-all', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config || !repository) return unavailable(c);
     try {
       await readEmptyAuthBody(c.req.raw);
@@ -439,7 +441,7 @@ export function registerAuthRoutes(
   });
 
   app.post('/api/v1/auth/email-verification/request', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config || !repository) return unavailable(c);
     try {
       await readEmptyAuthBody(c.req.raw);
@@ -466,7 +468,7 @@ export function registerAuthRoutes(
   });
 
   app.post('/api/v1/auth/email-verification/confirm', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config || !repository) return unavailable(c);
     try {
       const body = await readAuthJson(c.req.raw, GENERAL_JSON_LIMIT);
@@ -492,7 +494,7 @@ export function registerAuthRoutes(
   });
 
   app.post('/api/v1/auth/password/change', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config || !repository) return unavailable(c);
     try {
       const body = await readAuthJson(c.req.raw, GENERAL_JSON_LIMIT);
@@ -525,7 +527,7 @@ export function registerAuthRoutes(
   });
 
   app.post('/api/v1/auth/password-reset/request', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config || !repository) return unavailable(c);
     try {
       const body = await readAuthJson(c.req.raw, GENERAL_JSON_LIMIT);
@@ -553,7 +555,7 @@ export function registerAuthRoutes(
   });
 
   app.post('/api/v1/auth/password-reset/confirm', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config || !repository) return unavailable(c);
     try {
       const body = await readAuthJson(c.req.raw, GENERAL_JSON_LIMIT);
@@ -594,7 +596,7 @@ export function registerAuthRoutes(
   });
 
   app.patch('/api/v1/account/profile', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config || !repository) return unavailable(c);
     try {
       const body = await readAuthJson(c.req.raw, GENERAL_JSON_LIMIT);
@@ -619,7 +621,7 @@ export function registerAuthRoutes(
   });
 
   app.put('/api/v1/account/avatar', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config || !repository) return unavailable(c);
     try {
       const body = await readAuthJson(c.req.raw, AVATAR_JSON_LIMIT);
@@ -644,7 +646,7 @@ export function registerAuthRoutes(
   });
 
   app.delete('/api/v1/account/avatar', async (c) => {
-    const config = requestConfig();
+    const config = requestConfig(c.req.raw);
     if (!config || !repository) return unavailable(c);
     try {
       await requireBodylessAuthRequest(c.req.raw);
@@ -666,7 +668,7 @@ export function registerAuthRoutes(
   for (const route of PLACEHOLDER_ROUTES) {
     if (implementedRoutePaths.has(route.path)) continue;
     app.on([route.method], route.path, async (c) => {
-      if (!database || !enabledConfig(env)) return unavailable(c);
+      if (!database || !enabledConfig(env, c.req.raw)) return unavailable(c);
       if (route.fields) {
         try {
           const body = await readAuthJson(c.req.raw, route.maxBytes ?? GENERAL_JSON_LIMIT);
@@ -674,8 +676,7 @@ export function registerAuthRoutes(
             throw new AuthFailure('AUTH_BAD_REQUEST', 400, '请求字段无效');
           }
         } catch (error) {
-          if (error instanceof AuthFailure) return jsonFailure(c, error.code, error.publicMessage, error.status);
-          return unavailable(c);
+          return routeFailure(c, error);
         }
       }
       return unavailable(c);
@@ -684,7 +685,7 @@ export function registerAuthRoutes(
 
   app.get('/api/v1/users/:id/avatar', async (c) => {
     if (!/^[1-9]\d{0,19}$/u.test(c.req.param('id'))) return notFound(c);
-    if (!database || !requestConfig() || !repository) return unavailable(c);
+    if (!database || !requestConfig(c.req.raw) || !repository) return unavailable(c);
     try {
       return await avatarResponse(c.req.param('id'), c.req.query('v') ?? null, repository);
     } catch (error) {

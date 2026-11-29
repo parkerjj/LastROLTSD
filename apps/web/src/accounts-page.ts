@@ -1,4 +1,5 @@
 import { MarketApi, type MarketApiClient } from "./api";
+import { userErrorMessage } from "./request-error";
 import { siteNavMarkup, mountSiteNav } from "./nav";
 import { injectLegalLinksIntoFooters } from "./footer-links";
 import type { LastroAccountData, LastroServerNid } from "./types";
@@ -530,7 +531,7 @@ export function mountAccountsPage(
       if (target) {
         target.status = "error";
         target.error =
-          error instanceof Error ? error.message : "查询失败，请稍后重试";
+          userErrorMessage(error, "暂时无法查询游戏账号状态，请稍后重试。");
       }
     } finally {
       inflight.delete(key);
@@ -604,7 +605,7 @@ export function mountAccountsPage(
       }
     } catch (error) {
       modalStatus.textContent =
-        error instanceof Error ? error.message : "测试失败，请稍后重试。";
+        userErrorMessage(error, "游戏账号连接测试未完成，请稍后重试。");
       modalStatus.className = "account-modal-status is-error";
     } finally {
       setModalBusy(false);

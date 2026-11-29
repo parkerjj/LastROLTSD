@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { logRequestError } from '../middleware/errors';
 
 const NATIVE_MANIFEST_URLS = {
   latest: 'https://client.ltsd.ro/native/latest.json',
@@ -32,7 +33,7 @@ async function loadNativeManifest(kind: NativeManifestKind): Promise<string> {
   return body;
 }
 
-async function nativeManifestResponse(kind: NativeManifestKind): Promise<Response> {
+async function nativeManifestResponse(request: Request, kind: NativeManifestKind): Promise<Response> {
   try {
     const body = await loadNativeManifest(kind);
     return new Response(body, {
@@ -42,7 +43,8 @@ async function nativeManifestResponse(kind: NativeManifestKind): Promise<Respons
         'content-type': 'application/json; charset=UTF-8',
       },
     });
-  } catch {
+  } catch (error) {
+    logRequestError('lastroweb.native_manifest_error', error, request, { manifest: kind, status: 502 });
     return new Response(JSON.stringify({ error: 'Native release manifest unavailable' }), {
       status: 502,
       headers: { 'cache-control': 'no-store', 'content-type': 'application/json; charset=UTF-8' },
@@ -52,6 +54,6 @@ async function nativeManifestResponse(kind: NativeManifestKind): Promise<Respons
 
 /** 同源转发固定官方清单，避免浏览器直接请求 client.ltsd.ro 时受 CORS 限制。 */
 export function registerNativeRoutes(app: Hono<any>): void {
-  app.get('/api/v1/native/latest', () => nativeManifestResponse('latest'));
-  app.get('/api/v1/native/linux', () => nativeManifestResponse('linux'));
+  app.get('/api/v1/native/latest', (c) => nativeManifestResponse(c.req.raw, 'latest'));
+  app.get('/api/v1/native/linux', (c) => nativeManifestResponse(c.req.raw, 'linux'));
 }

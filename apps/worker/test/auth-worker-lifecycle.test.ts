@@ -144,10 +144,13 @@ describe('Worker account request lifecycle', () => {
     expect(unknown.status).toBe(404);
     await expect(unknown.json()).resolves.toMatchObject({ error: { code: 'AUTH_NOT_FOUND' } });
 
-    await expect(worker.fetch(new Request('https://lastro.example/api/health'), legacyBindings))
-      .rejects.toThrow('MYSQL_URL must be configured outside local environments');
-    await expect(worker.fetch(new Request('https://lastro.example/api/v1/authentic'), legacyBindings))
-      .rejects.toThrow('MYSQL_URL must be configured outside local environments');
+    for (const path of ['/api/health', '/api/v1/authentic']) {
+      const failure = await worker.fetch(new Request(`https://lastro.example${path}`), legacyBindings);
+      expect(failure.status).toBe(500);
+      await expect(failure.json()).resolves.toMatchObject({
+        error: { code: 'internal_error', message: expect.stringContaining('请刷新页面'), request_id: failure.headers.get('x-request-id') },
+      });
+    }
   });
 
   it('forwards valid auth bindings and does not depend on waitUntil for account requests', async () => {

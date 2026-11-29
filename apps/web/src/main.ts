@@ -2,12 +2,13 @@ import "./styles.css";
 import "@phosphor-icons/web/regular";
 import { AnalyticsEvent, initAnalytics, track } from "./analytics";
 import { MarketApi } from "./api";
+import { userErrorMessage } from "./request-error";
+import { copyText } from "./clipboard";
 import { OptionDictionaryStore } from "./option-state";
 import { appendOptionRow, serializeSearchForm } from "./query-form";
 import {
   cleanItemDescription,
   drawerFrame,
-  friendlyError,
   renderHistory,
   renderHistoryError,
   renderSearchResultsWithCatalog,
@@ -243,41 +244,18 @@ function mountSearchPage(): void {
       lastMarketUpdatedAt = (await api.getStatus()).latestUpdatedAt;
       marketStatusLoaded = true;
       renderMarketStatus(lastMarketUpdatedAt);
-    } catch {
+    } catch (error) {
       marketStatusLoaded = false;
-      lastMarketUpdatedAt = null;
-      renderMarketStatus(null);
-      marketUpdatedAt.textContent = "更新时间暂不可用";
+      marketStatusDot.className = "status-dot";
+      marketStatusLabel.textContent = "暂时无法读取市场状态";
+      marketUpdatedAt.textContent = userErrorMessage(error, "请稍后刷新页面。");
     }
   }
 
   let copyHintTimer: number | undefined;
   copyQqGroupButton.addEventListener("click", async () => {
     const qqGroup = copyQqGroupButton.dataset.copy ?? "";
-    let copied = false;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(qqGroup);
-        copied = true;
-      }
-    } catch {
-      // Clipboard API 不可用（权限或非安全上下文）时使用降级方案。
-    }
-    if (!copied) {
-      try {
-        const fallback = document.createElement("input");
-        fallback.value = qqGroup;
-        fallback.style.position = "fixed";
-        fallback.style.opacity = "0";
-        document.body.appendChild(fallback);
-        fallback.select();
-        document.execCommand("copy");
-        fallback.remove();
-        copied = true;
-      } catch {
-        copied = false;
-      }
-    }
+    const copied = await copyText(document, qqGroup);
     const hint = copyQqGroupButton.querySelector(".copy-hint");
     if (copied && hint) {
       track(AnalyticsEvent.QqGroupCopy);
@@ -470,10 +448,7 @@ function mountSearchPage(): void {
     }
     if (state.status === "error") {
       const message = document.createElement("span");
-      message.textContent = friendlyError(
-        state.error,
-        "词条字典接口暂不可用，请确认本地服务已启动。",
-      );
+      message.textContent = state.error ?? "词条暂时无法加载，请稍后重试。";
       const retry = document.createElement("button");
       retry.type = "button";
       retry.className = "inline-action";
@@ -513,7 +488,7 @@ function mountSearchPage(): void {
       categoryTree = await createCategoryTreeLoader()();
       renderCategoryOptions();
     } catch {
-      // 分类树不可用时静默降级，不影响搜索
+      itemTypeSelect.replaceChildren(new Option("分类暂时无法加载，请刷新页面", ""));
       itemTypeSelect.disabled = true;
       itemCategorySelect.disabled = true;
     }
@@ -605,9 +580,12 @@ function mountSearchPage(): void {
   }
 
   async function loadSuggestions(query: string): Promise<void> {
+    const help = root.querySelector<HTMLElement>("#search-help")!;
+    const defaultHelp = "名称、描述、商店标题和玩家名称都可以搜索。";
     const requestId = ++autocompleteRequestId;
     const normalized = query.normalize("NFKC").trim().toLocaleLowerCase();
     if (!normalized) {
+      help.textContent = defaultHelp;
       hideSuggestions();
       return;
     }
@@ -615,9 +593,13 @@ function mountSearchPage(): void {
       const page = await loadCatalog();
       catalogItems = page.items;
       if (requestId !== autocompleteRequestId) return;
+      help.textContent = defaultHelp;
       renderSuggestions(findCatalogMatches(page.items, normalized));
     } catch {
-      if (requestId === autocompleteRequestId) renderSuggestions([]);
+      if (requestId === autocompleteRequestId) {
+        renderSuggestions([]);
+        help.textContent = "暂时无法加载道具联想，仍可直接搜索已输入的关键词。";
+      }
     }
   }
 
@@ -777,30 +759,6 @@ function mountSearchPage(): void {
     }
     if (shift !== 0) {
       marker.style.setProperty("--bubble-shift", `${Math.round(shift)}px`);
-    }
-  }
-
-  async function copyText(text: string): Promise<boolean> {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-        return true;
-      }
-    } catch {
-      // Clipboard API 不可用（权限或非安全上下文）时使用降级方案。
-    }
-    try {
-      const fallback = document.createElement("input");
-      fallback.value = text;
-      fallback.style.position = "fixed";
-      fallback.style.opacity = "0";
-      document.body.appendChild(fallback);
-      fallback.select();
-      document.execCommand("copy");
-      fallback.remove();
-      return true;
-    } catch {
-      return false;
     }
   }
 
@@ -1161,7 +1119,7 @@ function mountSearchPage(): void {
       const command = copyButton.dataset.command ?? "";
       const commandType = copyButton.dataset.commandType ?? "gpt";
       const originalLabel = commandType === "navi" ? "复制导航" : "点击复制";
-      const ok = await copyText(command);
+      const ok = await copyText(document, command);
       const label = copyButton.querySelector(".copy-command-label");
       const icon = copyButton.querySelector(".copy-command-action i");
       if (ok) {
@@ -1214,7 +1172,7 @@ function mountSearchPage(): void {
     })
     .catch((error: unknown) => {
       itemDescriptionError =
-        error instanceof Error ? error.message : "unknown error";
+        userErrorMessage(error, "请稍后刷新页面重试。");
       console.warn("[catalog] item descriptions failed to load", error);
       renderSearchState();
     });

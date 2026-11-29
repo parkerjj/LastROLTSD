@@ -1,9 +1,11 @@
 import type { AppEnv } from '../env';
 import { hasMysqlConnection } from '../db/mysql-connection';
-import { MysqlDatabaseError, type MysqlDatabase } from '../db/mysql-client';
+import type { MysqlDatabase } from '../db/mysql-client';
+import { mysqlErrorContext } from '../db/mysql-error-context';
+import { logRequestError } from '../middleware/errors';
 import { logError } from '../observability';
 
-export async function healthPayload(env: AppEnv, database?: Pick<MysqlDatabase, 'healthcheck'>): Promise<{ ok: true; version: string; environment: string; db: 'unconfigured' | 'ok' | 'error' }> {
+export async function healthPayload(env: AppEnv, database?: Pick<MysqlDatabase, 'healthcheck'>, request?: Request): Promise<{ ok: true; version: string; environment: string; db: 'unconfigured' | 'ok' | 'error' }> {
   let db: 'unconfigured' | 'ok' | 'error' = 'unconfigured';
   if (hasMysqlConnection(env)) {
     try {
@@ -11,7 +13,9 @@ export async function healthPayload(env: AppEnv, database?: Pick<MysqlDatabase, 
       await database.healthcheck();
       db = 'ok';
     } catch (error) {
-      if (error instanceof MysqlDatabaseError) logError('lastroweb.mysql_health_error', error, { code: error.code, errno: error.errno, sql_state: error.sqlState });
+      const context = mysqlErrorContext(error);
+      if (request) logRequestError('lastroweb.mysql_health_error', error, request, context);
+      else logError('lastroweb.mysql_health_error', error, context);
       db = 'error';
     }
   }

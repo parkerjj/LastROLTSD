@@ -31,8 +31,8 @@ function unauthorized(): KeFailure {
   return new KeFailure('KE_BUILD_PUBLISHER_UNAUTHORIZED', 401, '构建登记身份无效');
 }
 
-function unavailable(): KeFailure {
-  return new KeFailure('KE_BUILD_PUBLISHER_UNAVAILABLE', 503, '构建登记身份验证暂不可用');
+function unavailable(cause?: unknown): KeFailure {
+  return new KeFailure('KE_BUILD_PUBLISHER_UNAVAILABLE', 503, '构建登记身份验证暂不可用，请稍后重试', undefined, { cause });
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -133,8 +133,9 @@ async function readJwks(fetcher: typeof fetch): Promise<Record<string, unknown>[
       if (keys.length === 0) throw unavailable();
       return keys;
     })()]);
-  } catch {
-    throw unavailable();
+  } catch (error) {
+    if (error instanceof KeFailure && error.status === 503) throw error;
+    throw unavailable(error);
   } finally {
     if (timeout !== undefined) clearTimeout(timeout);
     controller.abort();

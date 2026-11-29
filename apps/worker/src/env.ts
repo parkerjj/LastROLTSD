@@ -1,4 +1,4 @@
-import type { Fetcher, Hyperdrive } from '@cloudflare/workers-types';
+import type { Hyperdrive } from '@cloudflare/workers-types';
 import { hasMysqlConnection } from './db/mysql-connection';
 import { DEFAULT_CURSOR_SECRET } from './domain/search';
 import type { SnapshotMessage } from './services/full-upload';
@@ -25,7 +25,7 @@ export interface AppEnv extends AuthBindings, KeBindings {
   MYSQL_URL?: string | undefined;
   MYSQL_CONNECTION_MODE?: 'auto' | 'direct' | 'hyperdrive' | undefined;
   HYPERDRIVE?: Pick<Hyperdrive, 'host' | 'port' | 'user' | 'password' | 'database'> | undefined;
-  ASSETS?: Fetcher | undefined;
+  ASSETS?: { fetch: typeof globalThis.fetch } | undefined;
   ENVIRONMENT: string;
   /** VPS -> Worker shared secret; set only via Wrangler secret, never vars or git. */
   LTSD_PROXY_SHARED_SECRET?: string | undefined;
@@ -87,7 +87,7 @@ export function resolveAppEnv(bindings: Record<string, unknown>): AppEnv {
   if ((environment === 'staging' || environment === 'production') && guestbookRateSecret.length < 32) throw new Error('GUESTBOOK_RATE_SECRET must be configured with at least 32 characters');
   return {
     ...mysqlBindings,
-    ASSETS: bindings.ASSETS as Fetcher | undefined,
+    ASSETS: bindings.ASSETS as AppEnv['ASSETS'],
     ENVIRONMENT: environment,
     LTSD_PROXY_SHARED_SECRET: optionalString(bindings.LTSD_PROXY_SHARED_SECRET),
     LTSD_PROXY_GEO_ENABLED: optionalString(bindings.LTSD_PROXY_GEO_ENABLED),

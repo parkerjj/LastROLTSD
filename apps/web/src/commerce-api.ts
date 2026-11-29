@@ -1,6 +1,7 @@
 import type { CommerceCatalog, CommerceProductKey, CommerceDiscountPercent } from "@lastroweb/commerce";
 import type { AuthApiClient } from "./auth/api";
 import type { AuthSessionResponse } from "./auth/types";
+import { UserMessageError } from "./request-error";
 
 export type CommerceQuoteSelection =
   | { type: "slot_add"; quantity: number; termDays: 30 | 90 | 180 | 360 }
@@ -325,19 +326,19 @@ function toWireSelection(selection: CommerceQuoteSelection): Record<string, unkn
 
 function safeOrderResponse(value: unknown): CommerceOrderResponse {
   if (!record(value) || !decimal(value.orderId) || !decimal(value.expiresAt) || typeof value.paymentStatus !== "string") {
-    throw new Error("订单服务返回无效响应，请稍后重试");
+    throw new UserMessageError("订单服务返回无效响应，请稍后重试");
   }
   let checkoutUrl: string | null = null;
   if (value.checkoutUrl !== null) {
-    if (typeof value.checkoutUrl !== "string") throw new Error("付款链接无效，请稍后重试");
+    if (typeof value.checkoutUrl !== "string") throw new UserMessageError("付款链接无效，请稍后重试");
     let parsed: URL;
     try {
       parsed = new URL(value.checkoutUrl);
     } catch {
-      throw new Error("付款链接无效，请稍后重试");
+      throw new UserMessageError("付款链接无效，请稍后重试");
     }
     if (parsed.protocol !== "https:" || parsed.hostname !== "checkout.stripe.com" || parsed.username || parsed.password) {
-      throw new Error("付款链接无效，请稍后重试");
+      throw new UserMessageError("付款链接无效，请稍后重试");
     }
     checkoutUrl = parsed.href;
   }
@@ -352,12 +353,12 @@ export function createCommerceApi(authApi: Pick<AuthApiClient, "sessionRequest" 
         ...(promotionCode?.trim() ? { promotion_code: promotionCode.trim() } : {}),
       };
       const result = await authApi.sessionRequest<unknown>("/api/v1/commerce/quotes", "POST", body);
-      if (!quoteResponse(result)) throw new Error("报价服务返回无效响应，请刷新页面后重试");
+      if (!quoteResponse(result)) throw new UserMessageError("报价服务返回无效响应，请刷新页面后重试");
       return result;
     },
     async createOrder(quoteId, idempotencyKey) {
       if (!decimal(quoteId) || !idempotencyKey || idempotencyKey.length > 255 || !/^[\x21-\x7e]+$/u.test(idempotencyKey)) {
-        throw new Error("订单确认信息无效，请重新获取报价");
+        throw new UserMessageError("订单确认信息无效，请重新获取报价");
       }
       const result = await authApi.sessionRequest<unknown>(
         "/api/v1/commerce/orders",
@@ -368,22 +369,22 @@ export function createCommerceApi(authApi: Pick<AuthApiClient, "sessionRequest" 
       return safeOrderResponse(result);
     },
     async listOrders(cursor) {
-      if (cursor !== undefined && !/^[A-Za-z0-9_-]{1,128}$/u.test(cursor)) throw new Error("购买记录游标无效，请刷新页面");
+      if (cursor !== undefined && !/^[A-Za-z0-9_-]{1,128}$/u.test(cursor)) throw new UserMessageError("购买记录游标无效，请刷新页面");
       const path = cursor === undefined ? "/api/v1/commerce/orders" : `/api/v1/commerce/orders?cursor=${encodeURIComponent(cursor)}`;
       const result = await authApi.sessionRead<unknown>(path);
-      if (!orderPage(result)) throw new Error("购买记录服务返回无效响应，请刷新页面后重试");
+      if (!orderPage(result)) throw new UserMessageError("购买记录服务返回无效响应，请刷新页面后重试");
       return result;
     },
     async getOrder(orderId, options) {
-      if (!decimal(orderId)) throw new Error("订单编号无效，请刷新页面后重试");
+      if (!decimal(orderId)) throw new UserMessageError("订单编号无效，请刷新页面后重试");
       const path = `/api/v1/commerce/orders/${encodeURIComponent(orderId)}${options?.statusOnly ? "?status_only=1" : ""}`;
       const result = await authApi.sessionRead<unknown>(path);
-      if (!orderView(result)) throw new Error("订单服务返回无效响应，请刷新页面后重试");
+      if (!orderView(result)) throw new UserMessageError("订单服务返回无效响应，请刷新页面后重试");
       return result;
     },
     navigateToCheckout(url) {
       const safe = safeOrderResponse({ orderId: "1", expiresAt: "0", paymentStatus: "unpaid", checkoutUrl: url });
-      if (!safe.checkoutUrl) throw new Error("付款链接无效，请稍后重试");
+      if (!safe.checkoutUrl) throw new UserMessageError("付款链接无效，请稍后重试");
       window.location.assign(safe.checkoutUrl);
     },
   };

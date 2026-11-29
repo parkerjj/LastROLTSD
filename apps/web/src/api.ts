@@ -1,8 +1,9 @@
 import type { GuestbookDetail, GuestbookFilters, GuestbookPage, HistoryPage, ItemMarketHistory, LastroAccountStatusResponse, LastroServerNid, ListingSearchResult, MarketStatus, OptionDefinition, OptionDefinitionsResponse, SearchFilters, SearchPage, SponsorSummary } from './types';
+import { fetchResponse, readJsonResponse, RequestError } from './request-error';
 
-export class ApiError extends Error {
-  constructor(public readonly status: number, message: string) {
-    super(message);
+export class ApiError extends RequestError {
+  constructor(status: number, message: string, code = 'REQUEST_FAILED', requestId: string | null = null) {
+    super(status, code, message, requestId);
     this.name = 'ApiError';
   }
 }
@@ -74,7 +75,7 @@ export class MarketApi implements MarketApiClient {
   }
 
   async getAccountStatus(userid: string, userPass: string, nid: LastroServerNid = 5, signal?: AbortSignal): Promise<LastroAccountStatusResponse> {
-    const response = await fetch('/api/v1/lastro/account-status', {
+    const response = await fetchResponse('/api/v1/lastro/account-status', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ userid, user_pass: userPass, nid }),
@@ -88,7 +89,7 @@ export class MarketApi implements MarketApiClient {
   }
 
   private async request<T>(path: string, signal?: AbortSignal, cache?: RequestCache): Promise<T> {
-    const response = await fetch(path, { ...(signal ? { signal } : {}), ...(cache ? { cache } : {}) });
+    const response = await fetchResponse(path, { ...(signal ? { signal } : {}), ...(cache ? { cache } : {}) });
     return this.readResponse(response);
   }
 
@@ -96,11 +97,11 @@ export class MarketApi implements MarketApiClient {
     const headers = new Headers();
     const etag = this.etags.get(path);
     if (etag) headers.set('if-none-match', etag);
-    const response = await fetch(path, signal ? { signal, headers } : { headers });
+    const response = await fetchResponse(path, signal ? { signal, headers } : { headers });
     if (response.status === 304) {
       const cached = this.cached.get(path);
       if (cached !== undefined) return { body: cached as T, ...(etag ? { etag } : {}) };
-      throw new ApiError(304, '缓存内容不可用，请重试');
+      throw new ApiError(304, '缓存内容不可用，请重试', 'INVALID_RESPONSE');
     }
     const body = await this.readResponse<T>(response);
     const nextEtag = response.headers.get('etag');
@@ -110,12 +111,7 @@ export class MarketApi implements MarketApiClient {
   }
 
   private async readResponse<T>(response: Response): Promise<T> {
-    const body = await response.json().catch(() => null) as { error?: { message?: string } } | T | null;
-    if (!response.ok) {
-      const message = body && typeof body === 'object' && 'error' in body && body.error?.message ? body.error.message : '请求失败';
-      throw new ApiError(response.status, message);
-    }
-    return body as T;
+    return readJsonResponse<T>(response, (status, code, message, requestId) => new ApiError(status, message, code, requestId));
   }
 }
 

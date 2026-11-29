@@ -5,6 +5,7 @@
 
 import { injectLegalLinksIntoFooters } from "./footer-links";
 import { mountSiteNav, siteNavMarkup } from "./nav";
+import { fetchResponse, readJsonResponse, UserMessageError, userErrorMessage } from "./request-error";
 import "./ke-download.css";
 
 type PlatformKey = "windows" | "android" | "macos";
@@ -34,7 +35,7 @@ interface DownloadsPayload {
 type SyncState =
   | { phase: "loading" }
   | { phase: "ready"; payload: DownloadsPayload }
-  | { phase: "error" };
+  | { phase: "error"; message: string };
 
 const PLATFORM_META: Record<
   PlatformKey,
@@ -272,7 +273,7 @@ function ctaActionsMarkup(state: SyncState): string {
 
 function manifestStateMarkup(state: SyncState): string {
   if (state.phase === "loading") return '<p class="kd-manifest-state" role="status" aria-live="polite">正在获取最新版本…</p>';
-  if (state.phase === "error") return '<p class="kd-manifest-state is-error" role="alert">版本信息暂时获取失败，下载按钮已先禁用</p>';
+  if (state.phase === "error") return `<p class="kd-manifest-state is-error" role="alert">${esc(state.message)}</p>`;
   const count = Object.keys(state.payload.platforms).length;
   return `<p class="kd-manifest-state" role="status" aria-live="polite">当前稳定版 · 已发布 ${count} 个平台</p>`;
 }
@@ -498,11 +499,10 @@ function showStatusAlert(root: HTMLElement): void {
 }
 
 async function loadDownloads(): Promise<DownloadsPayload> {
-  const response = await fetch("/api/v1/ke/downloads", {
+  const response = await fetchResponse("/api/v1/ke/downloads", {
     headers: { accept: "application/json" },
   });
-  if (!response.ok) throw new Error(`downloads api ${response.status}`);
-  const payload: unknown = await response.json();
+  const payload = await readJsonResponse<unknown>(response);
   if (
     typeof payload !== "object" ||
     payload === null ||
@@ -510,7 +510,7 @@ async function loadDownloads(): Promise<DownloadsPayload> {
     typeof (payload as { platforms?: unknown }).platforms !== "object" ||
     (payload as { platforms?: unknown }).platforms === null
   ) {
-    throw new Error("downloads api payload invalid");
+    throw new UserMessageError("版本信息暂时无法使用，请稍后刷新页面。");
   }
   return payload as DownloadsPayload;
 }
@@ -555,8 +555,8 @@ export async function mountKeDownloadPage(root: HTMLElement): Promise<void> {
   try {
     const payload = await loadDownloads();
     syncPage(root, { phase: "ready", payload });
-  } catch {
-    syncPage(root, { phase: "error" });
+  } catch (error) {
+    syncPage(root, { phase: "error", message: userErrorMessage(error, "版本信息暂时获取失败，请稍后刷新页面。") });
   }
   setupReveal(root);
   injectLegalLinksIntoFooters(root);

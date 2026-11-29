@@ -1,4 +1,5 @@
 import type { OptionDefinition, OptionDefinitionsResponse } from './types';
+import { userErrorMessage } from './request-error';
 
 export type OptionDictionaryStatus = 'idle' | 'loading' | 'ready' | 'empty' | 'error';
 
@@ -34,7 +35,7 @@ export class OptionDictionaryStore {
       };
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
-      this.state = { ...this.state, status: 'error', error: error instanceof Error ? error.message : '词条字典加载失败' };
+      this.state = { ...this.state, status: 'error', error: userErrorMessage(error, '词条暂时无法加载，请稍后重试。') };
     }
   }
 

@@ -1,3 +1,4 @@
+import { logWarn } from '../observability';
 import { requireAuthConfig } from './config';
 import { validatePassword } from './input';
 import { AuthFailure, type AuthConfig, type CredentialSnapshot, type EnabledAuthConfig, type MailPayloadContext, type PasswordMaterial, type SealedMailPayload } from './types';
@@ -9,16 +10,16 @@ const MAIL_PAYLOAD_TAG_BYTES = 16;
 const MAIL_PAYLOAD_MAX_CIPHERTEXT_BYTES = MAIL_PAYLOAD_MAX_BYTES + MAIL_PAYLOAD_TAG_BYTES;
 const MAIL_PAYLOAD_PURPOSES = new Set(['VERIFY_EMAIL', 'RESET_PASSWORD', 'PASSWORD_CHANGED']);
 
-function unavailable(): AuthFailure {
-  return new AuthFailure('AUTH_UNAVAILABLE', 503, '账号服务暂不可用');
+function unavailable(cause?: unknown): AuthFailure {
+  return new AuthFailure('AUTH_UNAVAILABLE', 503, '账号服务暂不可用', { cause });
 }
 
 function invalidToken(): AuthFailure {
   return new AuthFailure('INVALID_TOKEN', 400, '令牌无效');
 }
 
-function unreadableMailPayload(): AuthFailure {
-  return new AuthFailure('MAIL_PAYLOAD_UNREADABLE', 503, '邮件任务暂不可用');
+function unreadableMailPayload(cause?: unknown): AuthFailure {
+  return new AuthFailure('MAIL_PAYLOAD_UNREADABLE', 503, '邮件任务暂不可用', { cause });
 }
 
 function unavailableMailPayloadKey(): AuthFailure {
@@ -91,8 +92,8 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-function warnVerificationFailure(reason: 'unknown_scheme' | 'unknown_key_version' | 'invalid_material' | 'crypto_failure'): void {
-  console.warn('auth_password_verification_unavailable', reason);
+function warnVerificationFailure(reason: 'unknown_scheme' | 'unknown_key_version' | 'invalid_material'): void {
+  logWarn('lastroweb.auth_password_verification_unavailable', { reason });
 }
 
 function passwordKey(config: EnabledAuthConfig, version: string): Uint8Array | undefined {
@@ -115,8 +116,8 @@ export async function createPasswordMaterial(password: string, config: AuthConfi
     const key = await crypto.subtle.importKey('raw', toArrayBuffer(keyBytes), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     const digest = new Uint8Array(await crypto.subtle.sign('HMAC', key, toArrayBuffer(passwordMessage(password, salt))));
     return { scheme: PASSWORD_SCHEME, salt, digest, keyVersion };
-  } catch {
-    throw unavailable();
+  } catch (error) {
+    throw unavailable(error);
   }
 }
 
@@ -140,9 +141,8 @@ export async function verifyPassword(password: string, snapshot: CredentialSnaps
   try {
     const key = await crypto.subtle.importKey('raw', toArrayBuffer(passwordKey(config, snapshot.keyVersion)!), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
     return await crypto.subtle.verify('HMAC', key, toArrayBuffer(snapshot.digest), toArrayBuffer(passwordMessage(password, snapshot.salt)));
-  } catch {
-    warnVerificationFailure('crypto_failure');
-    throw unavailable();
+  } catch (error) {
+    throw unavailable(error);
   }
 }
 
@@ -182,8 +182,8 @@ export async function sealMailPayload(
       tagLength: 128,
     }, key, toArrayBuffer(plaintextBytes)));
     return { payloadCiphertext: encodeBase64(ciphertext), payloadIv: encodeBase64(iv), payloadKeyVersion: keyVersion };
-  } catch {
-    throw unavailable();
+  } catch (error) {
+    throw unavailable(error);
   }
 }
 
@@ -194,12 +194,10 @@ export async function openMailPayload(
 ): Promise<string> {
   requireAuthConfig(config);
   if (!sealed || typeof sealed !== 'object' || typeof sealed.payloadKeyVersion !== 'string' || !sealed.payloadKeyVersion) {
-    console.warn('auth_mail_payload_key_unavailable');
     throw unavailableMailPayloadKey();
   }
   const keyBytes = mailPayloadKey(config, sealed.payloadKeyVersion);
   if (!keyBytes) {
-    console.warn('auth_mail_payload_key_unavailable');
     throw unavailableMailPayloadKey();
   }
 
@@ -218,7 +216,8 @@ export async function openMailPayload(
     }, key, toArrayBuffer(ciphertext));
     if (plaintext.byteLength > MAIL_PAYLOAD_MAX_BYTES) throw unreadableMailPayload();
     return new TextDecoder('utf-8', { fatal: true }).decode(plaintext);
-  } catch {
-    throw unreadableMailPayload();
+  } catch (error) {
+    if (error instanceof AuthFailure) throw error;
+    throw unreadableMailPayload(error);
   }
 }

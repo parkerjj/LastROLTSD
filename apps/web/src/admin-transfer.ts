@@ -3,6 +3,7 @@
 // transferSectionMarkup() 只返回不含任何接口数据的静态骨架。
 
 import type { AuthApiClient } from "./auth/api";
+import { userErrorMessage } from "./request-error";
 
 export interface AdminTransferDeps {
   get<T>(path: string): Promise<T>;
@@ -103,10 +104,6 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
   if (className !== undefined) element.className = className;
   if (text !== undefined) element.textContent = text;
   return element;
-}
-
-function describeError(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message !== "" ? error.message : fallback;
 }
 
 /** 编号 ①…⑳，超过 20 用 (21) 形式。 */
@@ -250,7 +247,7 @@ export function mountAdminTransfer(root: HTMLElement, deps: AdminTransferDeps): 
     } catch (error) {
       characterSelect.replaceChildren();
       characterSelect.hidden = true;
-      say(describeError(error, "查询角色失败，请重试。"), true);
+      say(userErrorMessage(error, "查询角色失败，请重试。"), true);
     }
   }
 
@@ -339,7 +336,7 @@ export function mountAdminTransfer(root: HTMLElement, deps: AdminTransferDeps): 
       if (seq !== requestSeq) return;
       renderReport({ source: sourceAccount, target, aid, cid, nid, preview });
     } catch (error) {
-      if (seq === requestSeq) say(describeError(error, "分析失败，请重试。"), true);
+      if (seq === requestSeq) say(userErrorMessage(error, "无法分析角色转移，请重试。"), true);
     } finally {
       if (seq === requestSeq) analyzeButton.disabled = false;
     }
@@ -366,7 +363,7 @@ export function mountAdminTransfer(root: HTMLElement, deps: AdminTransferDeps): 
       characterSelect.hidden = true;
       say(`已转移：${preview.character.char_name} → ${preview.target.email}`);
     } catch (error) {
-      say(describeError(error, "转移失败，请重试。"), true);
+      say(userErrorMessage(error, "角色转移未完成，请重试。"), true);
     } finally {
       confirmButton.disabled = false;
     }

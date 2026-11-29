@@ -226,7 +226,7 @@ export function mountAuthDialogs(
       store.setSession(response);
       if (openName === 'login') closeDialog();
     }).catch((error: unknown) => {
-      if (active && openName === 'login') setStatus(loginDialog, authErrorMessage(error, '邮箱或密码不正确，或账号暂不可用。'), 'error');
+      if (active && openName === 'login') setStatus(loginDialog, authErrorMessage(error, '暂时无法登录，请稍后重试。'), 'error');
     }).finally(() => {
       if (active && openName === 'login') setBusy(loginForm, false, '登录');
     });

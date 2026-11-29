@@ -1,7 +1,6 @@
 import type {
   AuthAcceptedResponse,
   AuthCsrfResponse,
-  AuthErrorEnvelope,
   AuthSessionRefreshResponse,
   AuthSessionResponse,
   AuthUserResponse,
@@ -16,20 +15,29 @@ import type {
   RegisterInput,
 } from './types';
 import { readDeviceHeaders } from '../device-identity';
+import { fetchResponse, readJsonResponse, readRequestError, RequestError } from '../request-error';
 
 const AUTH_CSRF_PATH = '/api/v1/auth/csrf';
 const ACCOUNT_CACHE = 'no-store';
 
-export class AuthApiError extends Error {
+export class AuthApiError extends RequestError {
   constructor(
-    public readonly status: number,
-    public readonly code: string,
+    status: number,
+    code: string,
     message: string,
-    public readonly requestId: string | null = null,
+    requestId: string | null = null,
   ) {
-    super(message);
+    super(status, code, message, requestId);
     this.name = 'AuthApiError';
   }
+}
+
+function authRequestError(status: number, code: string, message: string, requestId: string | null): AuthApiError {
+  return new AuthApiError(status,
+    code === 'INVALID_RESPONSE' ? 'AUTH_BAD_RESPONSE' : code === 'REQUEST_FAILED' ? 'AUTH_REQUEST_FAILED' : code,
+    message,
+    requestId,
+  );
 }
 
 export interface AuthSessionFailure {
@@ -86,7 +94,7 @@ export class AuthApi implements AuthApiClient {
     }
     if (this.anonymousCsrfInFlight) return this.anonymousCsrfInFlight;
 
-    const request = this.fetcher(AUTH_CSRF_PATH, {
+    const request = this.fetch(AUTH_CSRF_PATH, {
       method: 'GET',
       credentials: 'same-origin',
       cache: ACCOUNT_CACHE,
@@ -188,7 +196,7 @@ export class AuthApi implements AuthApiClient {
 
   async getAvatar(userId: string, version: number): Promise<Blob> {
     const path = `/api/v1/users/${encodeURIComponent(userId)}/avatar?v=${encodeURIComponent(String(version))}`;
-    const response = await this.fetcher(path, {
+    const response = await this.fetch(path, {
       method: 'GET',
       credentials: 'same-origin',
     });
@@ -205,7 +213,7 @@ export class AuthApi implements AuthApiClient {
     const revision = this.sessionRevisionValue;
     const headers = new Headers();
     for (const [name, value] of Object.entries(await readDeviceHeaders())) headers.set(name, value);
-    const response = await this.fetcher(path, {
+    const response = await this.fetch(path, {
       method: 'GET',
       headers,
       credentials: 'same-origin',
@@ -235,7 +243,7 @@ export class AuthApi implements AuthApiClient {
   }
 
   private async getJson<T>(path: string): Promise<T> {
-    const response = await this.fetcher(path, {
+    const response = await this.fetch(path, {
       method: 'GET',
       credentials: 'same-origin',
       cache: ACCOUNT_CACHE,
@@ -296,7 +304,7 @@ export class AuthApi implements AuthApiClient {
         const token = (await this.getCsrf()).csrf_token;
         const anonymousHeaders = new Headers(headers);
         anonymousHeaders.set('X-CSRF-Token', token);
-        const response = await this.fetcher(path, { ...init, headers: anonymousHeaders });
+        const response = await this.fetch(path, { ...init, headers: anonymousHeaders });
         if (response.ok) return response;
 
         const error = await this.readError(response);
@@ -319,7 +327,7 @@ export class AuthApi implements AuthApiClient {
 
     const sessionHeaders = new Headers(headers);
     sessionHeaders.set('X-CSRF-Token', token);
-    const response = await this.fetcher(path, { ...init, headers: sessionHeaders });
+    const response = await this.fetch(path, { ...init, headers: sessionHeaders });
     if (!response.ok) {
       const error = await this.readError(response);
       if (reportSessionFailure && (error.status === 401 || (error.status === 403 && error.code === 'AUTH_CSRF_INVALID'))) {
@@ -330,30 +338,17 @@ export class AuthApi implements AuthApiClient {
     return response;
   }
 
-  private async readJson<T>(response: Response): Promise<T> {
-    if (response.status === 204) return undefined as T;
-    if (!response.ok) throw await this.readError(response);
-    try {
-      return await response.json() as T;
-    } catch {
-      throw new AuthApiError(response.status, 'AUTH_BAD_RESPONSE', '账号服务返回了无效响应');
-    }
+  private fetch(path: string, init: RequestInit): Promise<Response> {
+    return fetchResponse(path, init, this.fetcher);
+  }
+
+  private readJson<T>(response: Response): Promise<T> {
+    return readJsonResponse<T>(response, authRequestError);
   }
 
   private async readError(response: Response): Promise<AuthApiError> {
-    let body: AuthErrorEnvelope | null = null;
-    try {
-      body = await response.json() as AuthErrorEnvelope;
-    } catch {
-      body = null;
-    }
-    const error = body && typeof body === 'object' ? body.error : undefined;
-    return new AuthApiError(
-      response.status,
-      typeof error?.code === 'string' ? error.code : 'AUTH_REQUEST_FAILED',
-      typeof error?.message === 'string' ? error.message : '账号服务请求失败，请重试',
-      typeof error?.request_id === 'string' ? error.request_id : null,
-    );
+    const { status, code, message, requestId } = await readRequestError(response);
+    return authRequestError(status, code, message, requestId);
   }
 
   private setSessionCsrfIfCurrent(token: string, expectedRevision: number): void {

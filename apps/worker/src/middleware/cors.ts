@@ -29,10 +29,18 @@ function isAccountPath(path: string): boolean {
 export function withCorsHeaders(response: Response): Response {
   try {
     response.headers.set('access-control-allow-origin', '*');
+    response.headers.set('access-control-expose-headers', 'x-request-id');
     return response;
   } catch {
-    return new Response(response.body, { status: response.status, statusText: response.statusText, headers: new Headers([...response.headers, ...Object.entries(CORS_ORIGIN)]) });
+    const headers = new Headers(response.headers);
+    headers.set('access-control-allow-origin', '*');
+    headers.set('access-control-expose-headers', 'x-request-id');
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   }
+}
+
+export function withPublicApiCors(path: string, response: Response): Response {
+  return path.startsWith('/api/') && !isAccountPath(path) ? withCorsHeaders(response) : response;
 }
 
 // 只挂 /api/*：/making-cookie 与 /lastro/presence 已自带 CORS 头，静态资源不需要。

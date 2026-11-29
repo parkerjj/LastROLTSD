@@ -1,8 +1,7 @@
 import type { Hono } from 'hono';
 import { readAuthJson } from '../auth/body';
 import { AuthFailure, type AuthIdentity } from '../auth/types';
-import { jsonError, requestId } from '../middleware/errors';
-import { logError } from '../observability';
+import { jsonError, logRequestError, requestId } from '../middleware/errors';
 import type { AdminService } from './service';
 import type { TransferRequest, TransferService } from './transfer-service';
 import type { AppFlagsAdmin } from '../app-config/admin-service';
@@ -59,7 +58,7 @@ function accountText(value: unknown): string {
 export function registerAdminAccountRoutes(app: Hono<any>, service: AdminService, auth: AdminAuthServices | null, transfer: TransferService | null = null, appFlags: AppFlagsAdmin | null = null, deathStats: ((days: 7 | 30) => Promise<unknown>) | null = null): void {
   async function guarded(request: Request, write: boolean, work: (actor: Actor, id: string) => Promise<Response>): Promise<Response> {
     const id = requestId(request);
-    if (!auth) return jsonError('auth_unavailable', '账号服务暂不可用', 503, id);
+    if (!auth) return unavailable(id);
     try {
       const identity = await auth.authenticate(request);
       const actor = { id: Number(identity.userId), userId: identity.userId };
@@ -67,10 +66,15 @@ export function registerAdminAccountRoutes(app: Hono<any>, service: AdminService
       if (write) await auth.assertSession(request, identity);
       return await work(actor, id);
     } catch (error) {
-      if (error instanceof AuthFailure) return jsonError(error.code, error.publicMessage, error.status, id);
-      if (error instanceof AdminFailure) return jsonError(error.code, error.publicMessage, error.status, id);
-      logError('lastroweb.admin_error', error, { request_id: id });
-      return jsonError('internal_error', 'Internal Server Error', 500, id);
+      if (error instanceof AuthFailure || error instanceof AdminFailure) {
+        if (error.status >= 500) logRequestError('lastroweb.admin_error', error, request, { code: error.code, status: error.status });
+        return jsonError(error.code, error.publicMessage, error.status, id);
+      }
+      logRequestError('lastroweb.admin_error', error, request, { code: 'internal_error', status: 500 });
+      const message = write
+        ? '无法确认管理操作是否完成，请刷新数据核对后再试'
+        : '暂时无法读取管理数据，请稍后重试';
+      return jsonError('internal_error', message, 500, id, { retryable: true });
     }
   }
 
@@ -117,7 +121,7 @@ export function registerAdminAccountRoutes(app: Hono<any>, service: AdminService
   }));
 
   // 角色转移：路由始终注册；服务缺失时在确认是管理员之后才返回 503。
-  const unavailable = (id: string): Response => jsonError('auth_unavailable', '账号服务暂不可用', 503, id);
+  const unavailable = (id: string): Response => jsonError('auth_unavailable', '账号服务暂不可用，请稍后重试', 503, id, { retryable: true });
 
   app.get('/api/v1/admin/app-flags', (c) => guarded(c.req.raw, false, async (_actor, id) => {
     if (!appFlags) return unavailable(id);

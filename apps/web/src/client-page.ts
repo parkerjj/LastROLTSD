@@ -1,6 +1,7 @@
 import { AnalyticsEvent, track } from "./analytics";
 import { siteNavMarkup, mountSiteNav } from "./nav";
 import { injectLegalLinksIntoFooters } from "./footer-links";
+import { copyText } from "./clipboard";
 
 /**
  * LRO 进阶客户端说明页（/client）。
@@ -260,31 +261,7 @@ export function mountClientPage(root: HTMLElement): void {
   copyButtons.forEach((copyButton) => {
     let copyHintTimer = 0;
     copyButton.addEventListener("click", async () => {
-      const copyText = copyButton.dataset.copy ?? "";
-      let copied = false;
-      try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(copyText);
-          copied = true;
-        }
-      } catch {
-        // Clipboard API 不可用（权限或非安全上下文）时使用降级方案。
-      }
-      if (!copied) {
-        try {
-          const fallback = document.createElement("input");
-          fallback.value = copyText;
-          fallback.style.position = "fixed";
-          fallback.style.opacity = "0";
-          document.body.appendChild(fallback);
-          fallback.select();
-          document.execCommand("copy");
-          fallback.remove();
-          copied = true;
-        } catch {
-          copied = false;
-        }
-      }
+      const copied = await copyText(root.ownerDocument, copyButton.dataset.copy ?? "");
       const hint = copyButton.querySelector(".copy-hint");
       if (copied && hint) {
         if (copyButton.classList.contains("qq-copy")) {

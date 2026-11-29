@@ -7,6 +7,7 @@ import { authApi, type AuthApiClient } from "./auth/api";
 import { authStore, type AuthStore } from "./auth/store";
 import { mountAdminTransfer, transferSectionMarkup } from "./admin-transfer";
 import { deathStatsSectionMarkup, mountDeathStats } from "./admin-death-stats";
+import { fetchResponse, readJsonResponse, userErrorMessage } from "./request-error";
 
 const ADMIN_LEVEL = 100;
 const AUDIT_PAGE_SIZE = 50;
@@ -84,10 +85,6 @@ function sourceLabel(source: string): string {
   return source;
 }
 
-function describeError(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message !== "" ? error.message : fallback;
-}
-
 /** 「2030-01-01 00:00」或 ISO 写法 → 毫秒时间戳；无法解析返回 null。 */
 function parseLocalTime(raw: string): number | null {
   const text = raw.trim().replace(" ", "T");
@@ -104,13 +101,8 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
 }
 
 async function adminGet<T>(path: string): Promise<T> {
-  const response = await fetch(path, { credentials: "same-origin", cache: "no-store" });
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-    if (response.status === 401) throw new Error("登录状态已失效，请重新登录后再试。");
-    throw new Error(body?.error?.message ?? "请求失败");
-  }
-  return (await response.json()) as T;
+  const response = await fetchResponse(path, { credentials: "same-origin", cache: "no-store" });
+  return readJsonResponse<T>(response);
 }
 
 export function mountAdminPage(root: HTMLElement, deps: AdminPageDeps = {}): void {
@@ -318,7 +310,7 @@ export function mountAdminPage(root: HTMLElement, deps: AdminPageDeps = {}): voi
       const body = await adminGet<{ users: AdminUser[] }>(`/api/v1/admin/users?q=${encodeURIComponent(query)}`);
       renderUsers(body.users);
     } catch (error) {
-      say(describeError(error, "搜索失败，请重试。"), true);
+      say(userErrorMessage(error, "搜索失败，请重试。"), true);
     }
   }
 
@@ -362,7 +354,7 @@ export function mountAdminPage(root: HTMLElement, deps: AdminPageDeps = {}): voi
     try {
       renderDetail(await adminGet<AdminUserDetail>(`/api/v1/admin/users/${userId}`));
     } catch (error) {
-      say(describeError(error, "读取账号详情失败。"), true);
+      say(userErrorMessage(error, "读取账号详情失败。"), true);
     }
   }
 
@@ -384,7 +376,7 @@ export function mountAdminPage(root: HTMLElement, deps: AdminPageDeps = {}): voi
       say(done);
       if (selected !== null) await loadDetail(selected.id);
     } catch (error) {
-      say(describeError(error, "操作失败，请重试。"), true);
+      say(userErrorMessage(error, "操作失败，请重试。"), true);
     }
   }
 
@@ -438,7 +430,7 @@ export function mountAdminPage(root: HTMLElement, deps: AdminPageDeps = {}): voi
         adjustNote.value = "";
         await loadDetail(target.id);
       } catch (error) {
-        say(describeError(error, "提交失败，请重试。"), true);
+        say(userErrorMessage(error, "提交失败，请重试。"), true);
       }
     })();
   });
@@ -462,7 +454,7 @@ export function mountAdminPage(root: HTMLElement, deps: AdminPageDeps = {}): voi
         passwordInput.value = "";
         say("密码已修改，该账号的所有会话已失效。");
       } catch (error) {
-        say(describeError(error, "修改密码失败，请重试。"), true);
+        say(userErrorMessage(error, "修改密码失败，请重试。"), true);
       }
     })();
   });
@@ -487,7 +479,7 @@ export function mountAdminPage(root: HTMLElement, deps: AdminPageDeps = {}): voi
       const body = await adminGet<{ entries: AdminAuditRecord[] }>(path);
       renderAudit(body.entries, more);
     } catch (error) {
-      say(describeError(error, "读取审计日志失败。"), true);
+      say(userErrorMessage(error, "读取审计日志失败。"), true);
     }
   }
 
@@ -516,7 +508,7 @@ export function mountAdminPage(root: HTMLElement, deps: AdminPageDeps = {}): voi
     try {
       renderFlags((await adminGet<{ flags: Array<{ key: string; enabled: boolean }> }>("/api/v1/admin/app-flags")).flags);
     } catch (error) {
-      say(error instanceof Error ? error.message : "加载 App 开关失败", true);
+      say(userErrorMessage(error, "暂时无法加载 App 开关，请稍后重试。"), true);
     }
   }
 
@@ -528,7 +520,7 @@ export function mountAdminPage(root: HTMLElement, deps: AdminPageDeps = {}): voi
       renderFlags(current.map((flag) => (flag.key === result.key ? { ...flag, enabled: result.enabled } : flag)));
       say(`已${result.enabled ? "开启" : "关闭"}：${label}`);
     } catch (error) {
-      say(error instanceof Error ? error.message : "修改失败", true);
+      say(userErrorMessage(error, "App 开关未能更新，请稍后重试。"), true);
     }
   }
 

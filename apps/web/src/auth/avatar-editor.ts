@@ -1,4 +1,6 @@
 const MAX_SOURCE_BYTES = 10 * 1024 * 1024;
+import { UserMessageError } from '../request-error';
+
 const MAX_AVATAR_BYTES = 32 * 1024;
 const MAX_AVATAR_BASE64_LENGTH = 43_692;
 const OUTPUT_QUALITIES = [0.8, 0.7, 0.6, 0.5, 0.4] as const;
@@ -326,7 +328,7 @@ export function mountAvatarEditor(container: HTMLElement, options: AvatarEditorO
     canvas.width = 256;
     canvas.height = 256;
     const context = canvas.getContext('2d');
-    if (!context) throw new Error('此浏览器无法导出头像，请换一款浏览器。');
+    if (!context) throw new UserMessageError('此浏览器无法导出头像，请换一款浏览器。');
     context.drawImage(
       image.source,
       cropSnapshot.centerX - side / 2,
@@ -344,18 +346,18 @@ export function mountAvatarEditor(container: HTMLElement, options: AvatarEditorO
       const blob = await canvasToBlob(canvas, 'image/webp', quality);
       ensureCurrentExport(imageGenerationAtStart, revisionAtStart);
       if (blob.type.toLowerCase() !== 'image/webp') {
-        throw new Error('此浏览器无法导出 WebP 头像，请换一款浏览器。');
+        throw new UserMessageError('此浏览器无法导出 WebP 头像，请换一款浏览器。');
       }
-      if (blob.size === 0) throw new Error('头像导出失败，请重试。');
+      if (blob.size === 0) throw new UserMessageError('头像导出失败，请重试。');
       if (blob.size > MAX_AVATAR_BYTES) continue;
       const base64 = await blobToBase64(blob, view);
       ensureCurrentExport(imageGenerationAtStart, revisionAtStart);
       if (base64.length > MAX_AVATAR_BASE64_LENGTH) {
-        throw new Error('头像压缩后仍超过 32 KiB，请换一张图片。');
+        throw new UserMessageError('头像压缩后仍超过 32 KiB，请换一张图片。');
       }
       return base64;
     }
-    throw new Error('头像压缩后仍超过 32 KiB，请换一张图片。');
+    throw new UserMessageError('头像压缩后仍超过 32 KiB，请换一张图片。');
   };
 
   function ensureCurrentExport(generation: number, revision: number): void {
@@ -406,7 +408,7 @@ function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality: number):
     try {
       canvas.toBlob((blob) => {
         if (blob) resolve(blob);
-        else reject(new Error('头像导出失败，请重试。'));
+        else reject(new UserMessageError('头像导出失败，请重试。'));
       }, type, quality);
     } catch (error) {
       reject(error);
@@ -419,7 +421,7 @@ async function blobToBase64(blob: Blob, view: Window | null): Promise<string> {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   const encode = view?.btoa?.bind(view) ?? globalThis.btoa;
-  if (typeof encode !== 'function') throw new Error('此浏览器无法编码头像，请换一款浏览器。');
+  if (typeof encode !== 'function') throw new UserMessageError('此浏览器无法编码头像，请换一款浏览器。');
   return encode(binary);
 }
 
