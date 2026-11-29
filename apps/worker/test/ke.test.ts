@@ -4,7 +4,7 @@ import { base64UrlDecode, buildLicense, wrapChunkKey } from '../src/ke/crypto';
 import { createKeService, type Attestation } from '../src/ke/service';
 import type { KeConfig, BuildEntry } from '../src/ke/config';
 import { makeFakeRepository, type FakeRepository } from './helpers/ke-fake';
-import { KeFailure, type CharacterReport, type WrappedKeyBundle } from '../src/ke/types';
+import { KE_BINDING_EXCLUSIVE_MS, KeFailure, type CharacterReport, type WrappedKeyBundle } from '../src/ke/types';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -235,21 +235,33 @@ describe('ke service', () => {
     });
   });
 
-  it('bind 建角色与实例（IDLE），同角色异账号 30 天内拒绝', async () => {
-    const { repository, service, advance } = serviceAndClock();
+  it.each([
+    { elapsed: KE_BINDING_EXCLUSIVE_MS - 1, status: 'locked' },
+    { elapsed: KE_BINDING_EXCLUSIVE_MS, status: 'available' },
+    { elapsed: KE_BINDING_EXCLUSIVE_MS + 1, status: 'available' },
+  ])('普通 bind 在 $elapsed 毫秒时保留其他账号的角色归属', async ({ elapsed, status }) => {
+    const { repository, service, advance, now } = serviceAndClock();
+    const boundAt = now();
     await service.bind('10000', bindInput(INST_A));
-    expect(repository.characters.get('1000001:2000002:3000003')?.user_id).toBe(10000);
     expect(repository.instances.get(INST_A)?.state).toBe('IDLE');
 
-    advance(5 * 60 * 1000);
-    await expect(service.bind('10001', bindInput(INST_B))).rejects.toMatchObject({ code: 'KE_CHARACTER_BOUND' });
+    advance(elapsed);
+    await expect(service.bind('10001', bindInput(INST_B, { char_name: 'Borrowed' }))).rejects.toMatchObject({
+      code: 'KE_CHARACTER_BOUND', status: 409,
+      details: { bound_at: boundAt, transfer_status: status, transfer_available_at: boundAt + KE_BINDING_EXCLUSIVE_MS },
+    });
+    expect(repository.characters.get('1000001:2000002:3000003')).toMatchObject({ user_id: 10000, bound_at: boundAt });
+    expect(repository.instances.has(INST_B)).toBe(false);
   });
 
-  it('bind 幂等：同 instance_id 重复 bind 不报错', async () => {
-    const { repository, service } = serviceAndClock();
+  it('bind 幂等：同账号重试沿用实例和绑定时间', async () => {
+    const { repository, service, advance, now } = serviceAndClock();
+    const boundAt = now();
     await service.bind('10000', bindInput(INST_A));
-    await service.bind('10000', bindInput(INST_A));
+    advance(KE_BINDING_EXCLUSIVE_MS);
+    await service.bind('10000', bindInput(INST_A, { char_name: 'Updated' }));
     expect(repository.instances.size).toBe(1);
+    expect(repository.characters.get('1000001:2000002:3000003')).toMatchObject({ char_name: 'Updated', bound_at: boundAt });
   });
 
   it('start 签发 license 并占用额度；满额返回活跃列表；踢人后放行', async () => {
@@ -835,7 +847,7 @@ describe('ke service', () => {
       const boundAt = now();
       Object.assign(repository.characters.get(characterKey)!, { user_id: 10001, bound_at: boundAt });
       const failure = await service.start('10000', startInput(INST_A)).catch((error: unknown) => error);
-      expect(failure).toMatchObject({ code: 'KE_CHARACTER_BOUND', status: 409, publicMessage: '该角色 30 天内已被其他账号绑定', details: { bound_at: boundAt } });
+      expect(failure).toMatchObject({ code: 'KE_CHARACTER_BOUND', status: 409, publicMessage: '该角色已绑定到其他 LTSD 账号', details: { bound_at: boundAt } });
       expect(repository.instances.get(INST_A)?.state).toBe('STOPPED');
     });
 

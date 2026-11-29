@@ -1,4 +1,5 @@
 import type { MysqlDatabase, MysqlRow } from '../db/mysql-client';
+import type { CharacterIdentity } from './character-transfer';
 import { queryEntitlements, queryHostingEntitlement, type HostingEntitlementView, type KeEntitlements } from './entitlements';
 import type { ActiveInstanceInfo, CharacterReport, KeLicenseMode } from './types';
 
@@ -128,11 +129,12 @@ export interface KeTx {
   lockUser(userId: number): Promise<void>;
   /** 账号在 now 时刻生效的额度与模块（流水按时间窗口求和，过期 / 已撤销的不计）。 */
   readEntitlements(userId: number, now: number): Promise<KeEntitlements>;
-  findCharacter(aid: number, cid: number, nid: number): Promise<CharacterRow | null>;
+  findCharacter(aid: number, cid: number, nid: number, lock?: boolean): Promise<CharacterRow | null>;
   insertCharacter(userId: number, report: CharacterReport, now: number): Promise<void>;
   /** 仅更新归属 userId 的角色行：KE 上报的 aid/cid/nid 不可信，不能借此改写他人角色。 */
   updateCharacterReport(userId: number, report: CharacterReport, now: number): Promise<void>;
-  transferCharacter(userId: number, report: CharacterReport, now: number): Promise<void>;
+  claimUnownedCharacter(userId: number, report: CharacterReport, now: number): Promise<void>;
+  hasPendingCharacterTransfer(character: CharacterIdentity, targetUserId: string): Promise<boolean>;
   insertInstance(instanceId: string, userId: number, report: CharacterReport, buildId: string | null, ipHash: Uint8Array | null, uaHash: Uint8Array | null, now: number): Promise<void>;
   findInstance(instanceId: string): Promise<InstanceRow | null>;
   /** 把已有实例换绑到另一个角色；ACTIVE 的实例同时置为 STOPPED（旧角色的授权不再有效）。 */
@@ -167,6 +169,18 @@ export interface KeRepository {
   cleanup(now: number): Promise<void>;
 }
 
+export async function findPendingCharacterTransfer(db: MysqlDatabase, character: CharacterIdentity, targetUserId: string, lock = false): Promise<number | null> {
+  const row = await db.first<{ id: number | string }>(
+    `SELECT r.id FROM ke_character_transfer_requests AS r
+     INNER JOIN ke_characters AS c ON c.aid = r.aid AND c.cid = r.cid AND c.nid = r.nid
+       AND c.user_id = r.source_user_id AND c.bound_at <=> r.source_bound_at
+     WHERE r.aid = ? AND r.cid = ? AND r.nid = ? AND r.target_user_id = CAST(? AS UNSIGNED) AND r.status = 'pending'
+     LIMIT 1${lock ? ' FOR SHARE OF r' : ''}`,
+    [character.aid, character.cid, character.nid, targetUserId],
+  );
+  return row === null ? null : Number(row.id);
+}
+
 export function txFor(db: MysqlDatabase): KeTx {
   return {
     async lockUser(userId) {
@@ -175,9 +189,10 @@ export function txFor(db: MysqlDatabase): KeTx {
 
     readEntitlements: (userId, now) => queryEntitlements(db, userId, now),
 
-    async findCharacter(aid, cid, nid) {
+    async findCharacter(aid, cid, nid, lock = false) {
       const rows = await db.all<MysqlRow>(
-        'SELECT aid, cid, nid, user_id, char_name, base_level, job_level, job_id, map_name, bound_at, last_seen_at FROM ke_characters WHERE aid = ? AND cid = ? AND nid = ?',
+        `SELECT aid, cid, nid, user_id, char_name, base_level, job_level, job_id, map_name, bound_at, last_seen_at FROM ke_characters
+         WHERE aid = ? AND cid = ? AND nid = ?${lock ? ' FOR UPDATE' : ''}`,
         [aid, cid, nid],
       );
       return rows.length > 0 ? readCharacter(rows[0]!) : null;
@@ -185,7 +200,8 @@ export function txFor(db: MysqlDatabase): KeTx {
 
     async insertCharacter(userId, report, now) {
       await db.run(
-        'INSERT INTO ke_characters (aid, cid, nid, user_id, char_name, base_level, job_level, job_id, map_name, bound_at, last_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        `INSERT INTO ke_characters (aid, cid, nid, user_id, char_name, base_level, job_level, job_id, map_name, bound_at, last_seen_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE id = id`,
         [report.aid, report.cid, report.nid, userId, report.char_name, report.base_level, report.job_level, report.job_id, report.map_name, now, now, now, now],
       );
     },
@@ -197,11 +213,16 @@ export function txFor(db: MysqlDatabase): KeTx {
       );
     },
 
-    async transferCharacter(userId, report, now) {
+    async claimUnownedCharacter(userId, report, now) {
       await db.run(
-        'UPDATE ke_characters SET user_id = ?, bound_at = ?, char_name = ?, base_level = ?, job_level = ?, job_id = ?, map_name = ?, last_seen_at = ?, updated_at = ? WHERE aid = ? AND cid = ? AND nid = ?',
+        `UPDATE ke_characters SET user_id = ?, bound_at = ?, char_name = ?, base_level = ?, job_level = ?, job_id = ?, map_name = ?, last_seen_at = ?, updated_at = ?
+         WHERE aid = ? AND cid = ? AND nid = ? AND user_id IS NULL`,
         [userId, now, report.char_name, report.base_level, report.job_level, report.job_id, report.map_name, now, now, report.aid, report.cid, report.nid],
       );
+    },
+
+    async hasPendingCharacterTransfer(character, targetUserId) {
+      return (await findPendingCharacterTransfer(db, character, targetUserId, true)) !== null;
     },
 
     async insertInstance(instanceId, userId, report, buildId, ipHash, uaHash, now) {

@@ -10,7 +10,7 @@ export const KE_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 export const KE_LICENSE_LEASE_MS = 30 * 60 * 1000;
 /** 额度存活窗口：2×心跳。last_heartbeat_at 距今超过即视为「无近期心跳」，不占额度。 */
 export const KE_LIVENESS_WINDOW_MS = 10 * 60 * 1000;
-/** 角色绑定独占期：同一角色 30 天内只能被一个账号绑定。 */
+/** 自助换绑的申请等待期，从首次绑定或最近一次批准换绑开始计算。 */
 export const KE_BINDING_EXCLUSIVE_MS = 30 * 24 * 60 * 60 * 1000;
 /** 反重放时钟容忍（秒）。 */
 export const KE_CLOCK_SKEW_SECONDS = 300;

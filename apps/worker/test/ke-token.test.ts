@@ -88,7 +88,7 @@ function makeFakeRepository(): FakeTokenRepository {
       if (!token || token.revoked_at !== null || token.expires_at <= now) return null;
       const user = users.get(token.user_id);
       if (!user || !user.usable || user.credentialVersion !== token.credentialVersion || user.authVersion !== token.authVersion) return null;
-      return { id: token.id, user_id: token.user_id, last_used_at: token.last_used_at };
+      return { id: token.id, user_id: String(token.user_id), last_used_at: token.last_used_at };
     },
     async touchToken(id, now, expiresAt) {
       const token = tokens.find((t) => t.id === id)!;

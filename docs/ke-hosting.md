@@ -94,7 +94,7 @@ DO 内不使用任何定时器/alarm，保活用 `setWebSocketAutoResponse`（pi
 
 - 迁移 028 与托管全部 SQL 已在真实 MySQL 8.4 上验证（`tests/integration/ke-hosted-mysql.test.ts`，需要 `MYSQL_TEST_URL` 指向以 `_test` 结尾的库并设置 `AUTH_TEST_DB_ALLOW_RESET=1`）。生产库上线前仍应先在 staging 跑一遍迁移。
 - 既有的 `auth-account-flow` / `mysql-upload-*` 集成测试把 MySQL 版本钉死在 8.4.5，换版本会失败，与托管无关。
-- 30 天独占不续期、占槽窗口 10 分钟 < license 30 分钟：产品决定保持现状（见 KoreEngine 设计稿 6A.1）。
+- 角色归属其他 LTSD 账号时，托管登记和领取登录凭据要求先完成换绑。自助换绑在绑定满 30 天后可申请，由原账号批准。占槽窗口为 10 分钟，license 租期为 30 分钟。
 
 ## 死亡报告（迁移 032）
 

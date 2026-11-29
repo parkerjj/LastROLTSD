@@ -161,7 +161,8 @@ export function createTransferService(repository: TransferRepository, activity: 
       const { aid, cid, nid } = request;
 
       return repository.transaction(async (tx) => {
-        await tx.lockUsers([source.id, target.id]);
+        // 审计记录也引用管理员账号，提前按统一顺序锁定外键涉及的账号。
+        await tx.lockUsers([actorId, source.id, target.id]);
         const locked = await tx.lockCharacter(aid, cid, nid);
         if (!locked || locked.user_id !== source.id) throw characterNotFound();
         await tx.moveCharacter(aid, cid, nid, target.id, at);

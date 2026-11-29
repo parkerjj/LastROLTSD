@@ -56,7 +56,7 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec vitest run tests/integration/auth-account-flow.test.ts tests/integration/auth-account-races.test.ts tests/integration/ke-mysql.test.ts --maxWorkers=1 --no-file-parallelism
+      - run: pnpm exec vitest run tests/integration/auth-account-flow.test.ts tests/integration/auth-account-races.test.ts tests/integration/ke-mysql.test.ts tests/integration/ke-character-transfer-mysql.test.ts --maxWorkers=1 --no-file-parallelism
 
   deploy-production:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

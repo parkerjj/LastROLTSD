@@ -237,7 +237,7 @@ export function createTokenService(
       if (timestamp - record.last_used_at > KE_TOKEN_TOUCH_INTERVAL_MS) {
         await repository.touchToken(record.id, timestamp, timestamp + KE_TOKEN_TTL_MS);
       }
-      return { tokenId: record.id, userId: String(record.user_id) };
+      return { tokenId: record.id, userId: record.user_id };
     },
 
     list(userId) {

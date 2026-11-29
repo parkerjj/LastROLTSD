@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
-import type { MysqlDatabase } from '../src/db/mysql-client';
+import type { MysqlDatabase, MysqlRow } from '../src/db/mysql-client';
 import type { AppEnv } from '../src/env';
 import { registerKeBuildRoutes } from '../src/ke/build-register-router';
 import { registerKeRoutes } from '../src/ke/router';
@@ -26,6 +26,7 @@ function environment(): AppEnv {
 
 // 只替代 SQL 边界；请求解析、认证、限流、policy 检查及授权 service 均使用真实实现。
 function database(policy: { enforced: number; status?: string; fail?: boolean; activeInstance?: boolean }, modules = ['core']): MysqlDatabase {
+  let character: MysqlRow | null = null;
   const db = {
     async first(sql: string, values: readonly unknown[] = []) {
       if (sql.includes('ke_build_policy')) {
@@ -40,14 +41,20 @@ function database(policy: { enforced: number; status?: string; fail?: boolean; a
     },
     async all(sql: string) {
       if (sql.includes('FROM auth_users')) return [{ id: 1 }];
-      if (sql.includes('FROM ke_characters')) return [];
+      if (sql.includes('FROM ke_characters')) return character ? [character] : [];
       if (sql.includes('FROM ke_instances')) return policy.activeInstance ? [{ instance_id: INSTANCE, user_id: 1, aid: 1, cid: 2, nid: 3, state: 'ACTIVE' }] : [];
       if (sql.includes('FROM ke_entitlements')) {
         return [{ resource: 'slots', total: 1 }, ...modules.map(module => ({ resource: `module:${module}`, total: 1 }))];
       }
       throw new Error(`unexpected SQL: ${sql}`);
     },
-    async run() { return { affectedRows: 1, insertId: 1 }; },
+    async run(sql: string, values: readonly unknown[] = []) {
+      if (sql.includes('INSERT INTO ke_characters') && character === null) {
+        const [aid, cid, nid, user_id, char_name, base_level, job_level, job_id, map_name, bound_at, last_seen_at] = values;
+        character = { aid, cid, nid, user_id, char_name, base_level, job_level, job_id, map_name, bound_at, last_seen_at };
+      }
+      return { affectedRows: 1, insertId: 1 };
+    },
     async transaction<T>(work: (tx: MysqlDatabase) => Promise<T>): Promise<T> { return work(db as unknown as MysqlDatabase); },
   };
   return db as unknown as MysqlDatabase;
