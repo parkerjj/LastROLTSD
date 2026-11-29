@@ -1,10 +1,10 @@
 import { buildLicense, wrapChunkKey } from './crypto';
+import { characterTransferAvailableAt, KE_CHARACTER_BOUND_MESSAGE } from './character-transfer';
 import type { KeConfig } from './config';
 import { KE_CORE_MODULE, KE_STANDALONE_MODULE, type HostingEntitlementView, type KeEntitlements } from './entitlements';
 import { cappedLicenseExpiry, hostingEligible, planConvergence } from './hosted/policy';
 import type { InstanceRow, KeRepository, KeTx } from './repository';
 import {
-  KE_BINDING_EXCLUSIVE_MS,
   KE_CLOCK_SKEW_SECONDS,
   KE_LICENSE_LEASE_MS,
   KE_LIVENESS_WINDOW_MS,
@@ -246,6 +246,7 @@ export function createKeService(repository: KeRepository, config: KeConfig, now:
       // 配置缺失必须在任何写库动作之前拒绝，避免“绑定已成功、密钥却没下发”。
       if (wantsNetwork && config.networkKey === null) throw new KeFailure('KE_UNAVAILABLE', 503, '授权服务暂不可用');
       const ownerId = Number(userId);
+      if (!Number.isSafeInteger(ownerId)) throw new KeFailure('KE_AUTH_FORBIDDEN', 403, '当前账号无法使用 KE 授权');
       const timestamp = now();
       const outcome = await repository.transaction(async (tx): Promise<Denied | { entitlements: KeEntitlements | null }> => {
         await tx.lockUser(ownerId);
@@ -261,15 +262,24 @@ export function createKeService(repository: KeRepository, config: KeConfig, now:
             throw new KeFailure('KE_NOT_ENTITLED', 403, '账号未开通脱机版模块');
           }
         }
-        const existing = await tx.findCharacter(input.report.aid, input.report.cid, input.report.nid);
-        if (existing === null) {
+        const { aid, cid, nid } = input.report;
+        // 先尝试插入缺失角色，遇到并发首绑后读回胜出的记录。
+        if ((await tx.findCharacter(aid, cid, nid)) === null) {
           await tx.insertCharacter(ownerId, input.report, timestamp);
-        } else if (existing.user_id === ownerId) {
+        }
+        const existing = await tx.findCharacter(aid, cid, nid, true);
+        if (existing === null) throw new KeFailure('KE_UNAVAILABLE', 503, '授权服务暂不可用');
+        if (existing.user_id === ownerId) {
           await tx.updateCharacterReport(ownerId, input.report, timestamp);
-        } else if (existing.user_id !== null && existing.bound_at !== null && timestamp - existing.bound_at < KE_BINDING_EXCLUSIVE_MS) {
-          throw new KeFailure('KE_CHARACTER_BOUND', 409, '该角色 30 天内已被其他账号绑定', { bound_at: existing.bound_at });
+        } else if (existing.user_id === null) {
+          await tx.claimUnownedCharacter(ownerId, input.report, timestamp);
         } else {
-          await tx.transferCharacter(ownerId, input.report, timestamp);
+          const availableAt = characterTransferAvailableAt(existing.bound_at);
+          const locked = availableAt !== null && timestamp < availableAt;
+          const pending = !locked && await tx.hasPendingCharacterTransfer(input.report, userId);
+          throw new KeFailure('KE_CHARACTER_BOUND', 409, KE_CHARACTER_BOUND_MESSAGE, {
+            bound_at: existing.bound_at, transfer_status: locked ? 'locked' : pending ? 'pending' : 'available', transfer_available_at: availableAt,
+          });
         }
         // 幂等：响应丢失后 KE 会用同一 instance_id 重试 bind，已存在则视为成功。
         const instance = await tx.findInstance(input.instanceId);
@@ -279,7 +289,7 @@ export function createKeService(repository: KeRepository, config: KeConfig, now:
           throw new KeFailure('KE_AUTH_FORBIDDEN', 403, '实例已绑定到其他账号');
         } else if (instance.aid !== input.report.aid || instance.cid !== input.report.cid || instance.nid !== input.report.nid) {
           // 同一窗口切换角色（换角色、换账号、换服务器）：实例沿用，额度仍按实例计，不会多占名额。
-          // 目标角色的归属/30 天独占已在上方校验；运行中的实例会被置为 STOPPED，新角色须重新 start。
+          // 目标角色的归属已在上方校验；运行中的实例会被置为 STOPPED，新角色须重新 start。
           await tx.rebindInstance(input.instanceId, input.report, input.buildId, input.ipHash, input.uaHash, timestamp);
         }
         return { entitlements };
@@ -334,9 +344,9 @@ export function createKeService(repository: KeRepository, config: KeConfig, now:
         if (found.user_id !== ownerId) throw new KeFailure('KE_AUTH_FORBIDDEN', 403, '实例不属于当前账号');
         assertSameCharacter(found, input.report);
         // 角色可能已被后台转移或他人重新绑定：归属变更后旧实例不能继续启动（心跳不检查，沿用原租约）。
-        const character = await tx.findCharacter(found.aid, found.cid, found.nid);
+        const character = await tx.findCharacter(found.aid, found.cid, found.nid, true);
         if (character?.user_id != null && character.user_id !== ownerId) {
-          throw new KeFailure('KE_CHARACTER_BOUND', 409, '该角色 30 天内已被其他账号绑定', { bound_at: character.bound_at });
+          throw new KeFailure('KE_CHARACTER_BOUND', 409, KE_CHARACTER_BOUND_MESSAGE, { bound_at: character.bound_at });
         }
         const entitlements = await requireCoreEntitlement(tx, ownerId, timestamp);
         if (wantsNetwork && !entitlements.modules.has(KE_STANDALONE_MODULE)) {

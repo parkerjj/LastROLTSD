@@ -8,7 +8,7 @@ import { AGENT_FAILOVER_MARGIN_MS, AGENT_LEASE_MS } from '../src/ke/hosted/polic
 import type { AgentRow } from '../src/ke/hosted/repository';
 import { createHostedService, type HostedService } from '../src/ke/hosted/service';
 import { canonicalRequest } from '../src/ke/hosted/signature';
-import { KeFailure } from '../src/ke/types';
+import { KE_BINDING_EXCLUSIVE_MS, KeFailure } from '../src/ke/types';
 import { makeFakeHostedRepository, type FakeHostedRepository } from './helpers/hosted-fake';
 
 const USER = 10000;
@@ -80,10 +80,10 @@ describe('托管创建与资格（I1/I2）', () => {
     await expect(create(service, 2999999)).rejects.toMatchObject({ code: 'KE_HOSTED_LIMIT' });
   });
 
-  it('已被其他账号 30 天内绑定的角色不能登记，且不泄露是谁', async () => {
+  it.each([0, KE_BINDING_EXCLUSIVE_MS])('已被其他账号绑定的角色在 %d 毫秒后仍无法登记托管', async (elapsed) => {
     const { service, repo, now } = setup();
     repo.ke.characters.set('1000001:2000002:3', {
-      aid: 1000001, cid: 2000002, nid: 3, user_id: OTHER_USER, char_name: 'Taken', base_level: null, job_level: null, job_id: null, map_name: null, bound_at: now(), last_seen_at: now(),
+      aid: 1000001, cid: 2000002, nid: 3, user_id: OTHER_USER, char_name: 'Taken', base_level: null, job_level: null, job_id: null, map_name: null, bound_at: now() - elapsed, last_seen_at: now(),
     });
     const error = await create(service).catch((e: unknown) => e) as KeFailure;
     expect(error.code).toBe('KE_HOSTED_CHARACTER_UNAVAILABLE');
@@ -99,6 +99,17 @@ describe('托管创建与资格（I1/I2）', () => {
 });
 
 describe('启动、调度与停止（6.1/6.2）', () => {
+  it('角色转走后，原账号的旧托管登记不能重新占用角色', async () => {
+    const { service, repo, now } = setup();
+    const { id } = await create(service);
+    repo.ke.characters.set('1000001:2000002:3', {
+      aid: 1000001, cid: 2000002, nid: 3, user_id: OTHER_USER, char_name: 'Transferred',
+      base_level: null, job_level: null, job_id: null, map_name: null, bound_at: now(), last_seen_at: now(),
+    });
+    await expect(service.start(String(USER), id)).rejects.toMatchObject({ code: 'KE_HOSTED_CHARACTER_UNAVAILABLE', status: 409 });
+    expect(repo.hosted.get(id)?.desired).toBe('stopped');
+  });
+
   it('start 分配到在线 agent：epoch+1、预留名额；重复 start 幂等', async () => {
     const { service, repo } = setup();
     const { id } = await create(service);
@@ -283,6 +294,17 @@ describe('launch（I3/I9/I15）', () => {
     expect(repo.ke.instances.get(id)).toMatchObject({ state: 'ACTIVE', mode: 'auto', last_heartbeat_at: now() });
     const bearer = await repo.readHostedBearer(await digestToken(pkg.ltsd_token.slice(4)), now());
     expect(bearer).toMatchObject({ instanceId: id, epoch: 1, launchSeq: 1, userId: USER });
+  });
+
+  it('其他账号已绑定满 30 天的角色仍不能领取托管凭据', async () => {
+    const { service, repo, id, agent, now } = await started();
+    repo.ke.characters.set('1000001:2000002:3', {
+      aid: 1000001, cid: 2000002, nid: 3, user_id: OTHER_USER, char_name: 'Taken',
+      base_level: null, job_level: null, job_id: null, map_name: null,
+      bound_at: now() - KE_BINDING_EXCLUSIVE_MS, last_seen_at: now(),
+    });
+    await expect(service.launch(agent, id, 1)).rejects.toMatchObject({ code: 'KE_CHARACTER_BOUND', status: 409 });
+    expect(repo.tokens).toHaveLength(0);
   });
 
   it('旧 epoch、别的 agent、desired=stopped 都不能 launch', async () => {

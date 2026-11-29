@@ -8,7 +8,7 @@
 import { createOpaqueToken, digestToken } from '../../auth/crypto';
 import { wrapChunkKey } from '../crypto';
 import type { KeConfig } from '../config';
-import { KE_LIVENESS_WINDOW_MS, KE_LICENSE_LEASE_MS, KE_BINDING_EXCLUSIVE_MS, KE_TOKEN_PREFIX, KeFailure, type WrappedKeyBundle } from '../types';
+import { KE_LIVENESS_WINDOW_MS, KE_LICENSE_LEASE_MS, KE_TOKEN_PREFIX, KeFailure, type WrappedKeyBundle } from '../types';
 import { decryptGamePassword, encryptGamePassword } from './credential-crypto';
 import {
   AGENT_LEASE_MS,
@@ -282,10 +282,9 @@ export function createHostedService(
           if (await tx.countCredentials(owner) >= MAX_CREDENTIALS_PER_USER) {
             throw new KeFailure('KE_HOSTED_LIMIT', 409, '托管角色数量已达上限');
           }
-          // 已被其他账号在 30 天内绑定的角色不能登记；返回通用错误，不泄露是谁在占用。
+          // 已归属其他账号的角色要在换绑获批后才能登记托管。
           const existing = await tx.ke.findCharacter(input.aid, input.cid, input.nid);
-          if (existing !== null && existing.user_id !== null && existing.user_id !== owner
-            && existing.bound_at !== null && timestamp - existing.bound_at < KE_BINDING_EXCLUSIVE_MS) {
+          if (existing?.user_id != null && existing.user_id !== owner) {
             throw new KeFailure('KE_HOSTED_CHARACTER_UNAVAILABLE', 409, '该角色暂时无法托管');
           }
           const binding = { userId: owner, nid: input.nid, aid: input.aid, cid: input.cid, keyVersion: config.hostedCredentialKeyVersion };
@@ -329,6 +328,10 @@ export function createHostedService(
           // 无资格的用户即使已有记录也不能启动；顺带确保 desired=stopped。
           if (row.desired === 'running') await tx.markStopped(instanceId, 'no-hosting-entitlement', timestamp);
           return { denied: new KeFailure('KE_HOSTING_ENTITLEMENT_REQUIRED', 403, '账号没有离线挂机资格') };
+        }
+        const character = await tx.ke.findCharacter(row.aid, row.cid, row.nid, true);
+        if (character?.user_id != null && character.user_id !== owner) {
+          throw new KeFailure('KE_HOSTED_CHARACTER_UNAVAILABLE', 409, '该角色暂时无法托管');
         }
         if (row.desired === 'running') return { notify: [] }; // 幂等
         if (row.desired === 'stopped' && row.assignedAgent !== null) {
@@ -465,10 +468,9 @@ export function createHostedService(
         const credential = await tx.findCredential(row.credentialId);
         if (credential === null || credential.userId !== row.userId) throw notFound();
         const threshold = timestamp - KE_LIVENESS_WINDOW_MS;
-        // 30 天独占：已被其他账号绑定的角色不能登录游戏（避免登录之后才被 bind 拒绝）。
-        const character = await tx.ke.findCharacter(row.aid, row.cid, row.nid);
-        if (character !== null && character.user_id !== null && character.user_id !== row.userId
-          && character.bound_at !== null && timestamp - character.bound_at < KE_BINDING_EXCLUSIVE_MS) {
+        // 登录游戏前核对角色归属，避免托管进程领取凭据后才被 bind 拒绝。
+        const character = await tx.ke.findCharacter(row.aid, row.cid, row.nid, true);
+        if (character?.user_id != null && character.user_id !== row.userId) {
           throw new KeFailure('KE_CHARACTER_BOUND', 409, '该角色已被其他账号绑定');
         }
         // I15：同角色存在存活的非托管会话就等待，不顶用户。

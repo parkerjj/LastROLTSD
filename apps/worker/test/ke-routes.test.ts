@@ -140,3 +140,25 @@ describe('ke routes: 设备授权接口', () => {
     expect(await call(app, 'GET', '/api/v1/ke/tokens')).toEqual({ status: 401, code: 'KE_AUTH_UNAUTHENTICATED' });
   });
 });
+
+describe('ke routes: 角色换绑申请', () => {
+  const requestsPath = '/api/v1/ke/character-transfer-requests';
+  const decisionPath = `${requestsPath}/1/decision`;
+
+  it('读取审批区和提交审批都要求网页会话，审批还需要受信任的 Origin', async () => {
+    const app = appFor(false);
+    expect((await app.request(requestsPath)).status).toBe(401);
+    expect((await app.request(decisionPath, { method: 'POST', headers: { origin: 'https://other.example' } })).status).toBe(403);
+    expect((await app.request(decisionPath, { method: 'POST', headers: { origin: SITE } })).status).toBe(401);
+  });
+
+  it('申请换绑仅接受 KE 设备令牌，网页 cookie 和跨站 Origin 不能替代', async () => {
+    const app = appFor(false);
+    const response = await app.request(requestsPath, {
+      method: 'POST',
+      headers: { origin: 'isolated-app://local-test', cookie: `__Host-ltsd-session=${'a'.repeat(43)}` },
+    });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: { code: 'KE_AUTH_UNAUTHENTICATED' } });
+  });
+});

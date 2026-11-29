@@ -46,6 +46,7 @@ import { createProfileSharing } from "./profile-sharing";
 import type { ProfileSharingMetadata } from "../../worker/src/ke/shared-profile-types";
 import { isLocalDemoMode } from "./demo-mode";
 import { mountSiteNav, siteNavMarkup } from "./nav";
+import { authStore, type AuthStore, type AuthStoreEvent, type AuthStoreState } from "./auth/store";
 
 interface KeCharacter {
   aid: number;
@@ -55,6 +56,30 @@ interface KeCharacter {
   job_id: number | null;
   map_name: string | null;
   last_seen_at: number;
+}
+
+interface KeTransferRequest extends Pick<KeCharacter, "aid" | "cid" | "nid" | "char_name"> {
+  id: number;
+  created_at: number;
+  target_user: { id: string; display_name: string };
+}
+
+interface KeTransferSession {
+  userId: string;
+  displayName: string;
+}
+
+const KE_CHARACTERS_PATH = "/api/v1/ke/characters";
+const KE_TRANSFER_REQUESTS_PATH = "/api/v1/ke/character-transfer-requests";
+const KE_NO_CHARACTERS = "暂无已绑定角色。请先用 KoreEngine 登录角色，然后刷新本页。";
+const KE_TRANSFER_SERVER_NAMES: Record<number, string> = {
+  3: "三转 · V6-Online",
+  5: "进阶二转 · V6-Eden",
+  6: "App 服 · V6-APP",
+};
+
+function characterKey({ aid, cid, nid }: Pick<KeCharacter, "aid" | "cid" | "nid">): string {
+  return `${aid}:${cid}:${nid}`;
 }
 
 interface ProfileSummary {
@@ -630,10 +655,15 @@ function relativeTime(timestamp: number): string {
   return new Date(timestamp).toLocaleDateString("zh-CN");
 }
 
-export function mountKePage(root: HTMLElement): void {
+export function mountKePage(root: HTMLElement, store: AuthStore = authStore): () => void {
   const demo = isLocalDemoMode(root.ownerDocument.defaultView?.location);
   let characters: KeCharacter[] = [];
   let selectedKey: string | null = null;
+  let transferRequests: KeTransferRequest[] = [];
+  let transferSession: KeTransferSession | null = null;
+  let transferReady = false;
+  let transferBusy = false;
+  let approvingKey: string | null = null;
   let editingId: number | null = null;
   let configDoc: ConfigDoc = emptyDoc();
   let options: KeOptions | null = null;
@@ -678,6 +708,40 @@ export function mountKePage(root: HTMLElement): void {
         </p>
       </div>
     </section>
+
+    <section class="ke-transfer" id="ke-transfer-requests" aria-labelledby="ke-transfer-heading" hidden>
+      <header class="ke-transfer-head">
+        <h2 id="ke-transfer-heading">角色换绑申请</h2>
+        <span class="ke-transfer-count"></span>
+      </header>
+      <ul class="ke-transfer-list"></ul>
+      <template id="ke-transfer-row">
+        <li class="ke-transfer-row">
+          <dl class="ke-transfer-fields">
+            <div class="ke-transfer-character">
+              <dt>LastRO 角色</dt>
+              <dd><strong data-transfer-character></strong><small data-transfer-server></small></dd>
+            </div>
+            <div>
+              <dt>当前归属</dt>
+              <dd><strong data-transfer-owner></strong></dd>
+            </div>
+            <div>
+              <dt>目标露天商店账号</dt>
+              <dd><strong data-transfer-target></strong><small data-transfer-id></small></dd>
+            </div>
+          </dl>
+          <div class="ke-transfer-footer">
+            <p>批准后，角色绑定转给目标账号，原账号的该角色托管会停止。</p>
+            <div class="ke-transfer-actions">
+              <button type="button" class="ke-btn-ghost" data-transfer-reject>拒绝</button>
+              <button type="button" class="ke-btn-primary" data-transfer-approve>批准换绑</button>
+            </div>
+          </div>
+        </li>
+      </template>
+    </section>
+    <p class="ke-transfer-status" id="ke-transfer-status" role="status" tabindex="-1"></p>
 
     <section class="ke-command" id="ke-char-card" aria-label="当前角色" hidden>
       <div class="ke-passport">
@@ -803,6 +867,31 @@ export function mountKePage(root: HTMLElement): void {
     .ke-hero-side { flex: none; display: grid; gap: 7px; justify-items: end; }
     .ke-hero-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0; }
     .ke-status { margin: 0; min-height: 1.2em; color: var(--muted); font-size: .76rem; text-align: right; }
+
+    .ke-transfer { margin-bottom: 16px; padding: 14px 18px 0; background: #fffdf8; border: 1px solid var(--line); border-inline-start: 3px solid var(--gold); border-radius: 12px; }
+    .ke-transfer-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding-bottom: 12px; }
+    .ke-transfer-head h2 { margin: 0; color: var(--forest); font-size: 1.05rem; }
+    .ke-transfer-count { padding: 2px 9px; color: var(--tip-strong); background: var(--tip-soft); border-radius: 999px; font-size: .75rem; font-weight: 700; }
+    .ke-transfer-list { margin: 0; padding: 0; list-style: none; }
+    .ke-transfer-row { padding: 12px 0; border-top: 1px solid var(--line); }
+    .ke-transfer-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .85fr) minmax(0, 1.15fr); align-items: start; gap: 8px 18px; margin: 0; }
+    .ke-transfer-fields dt { margin-bottom: 2px; color: var(--muted); font-size: .75rem; }
+    .ke-transfer-fields dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+    .ke-transfer-fields small { display: block; margin-top: 2px; color: var(--muted); font-size: .75rem; }
+    .ke-transfer-fields [data-transfer-id] { font-variant-numeric: tabular-nums; }
+    .ke-transfer-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-top: 9px; }
+    .ke-transfer-footer p, .ke-transfer-status { margin: 0; color: var(--muted); font-size: .8rem; }
+    .ke-transfer-status:not(:empty) { margin: 0 0 14px; }
+    .ke-transfer-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
+    .ke-transfer-actions button { min-height: 38px; padding: 5px 13px; font-size: .8rem; }
+    .ke-transfer-actions .ke-btn-primary { color: #fffdf8; background: var(--forest); border-color: var(--forest); }
+    .ke-transfer-actions .ke-btn-primary:hover:not(:disabled) { background: var(--buy-strong); border-color: var(--buy-strong); }
+    @media (max-width: 580px) {
+      .ke-transfer { padding-inline: 13px; }
+      .ke-transfer-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .ke-transfer-character { grid-column: 1 / -1; }
+      .ke-transfer-actions button { min-height: 44px; }
+    }
 
     /* 当前角色 passport + 全部角色名册 */
     .ke-command { display: grid; grid-template-columns: 332px minmax(0, 1fr); gap: 16px; align-items: stretch; }
@@ -1550,9 +1639,14 @@ export function mountKePage(root: HTMLElement): void {
   </style>
   `;
 
-  mountSiteNav(root);
+  mountSiteNav(root, store);
 
   const status = root.querySelector<HTMLElement>("#ke-status")!;
+  const transferPanel = root.querySelector<HTMLElement>("#ke-transfer-requests")!;
+  const transferCount = transferPanel.querySelector<HTMLElement>(".ke-transfer-count")!;
+  const transferList = transferPanel.querySelector<HTMLUListElement>(".ke-transfer-list")!;
+  const transferTemplate = transferPanel.querySelector<HTMLTemplateElement>("#ke-transfer-row")!;
+  const transferStatus = root.querySelector<HTMLElement>("#ke-transfer-status")!;
   const charCard = root.querySelector<HTMLElement>("#ke-char-card")!;
   const avatarWrap = root.querySelector<HTMLElement>("#ke-char-avatar")!;
   const avatarImg = avatarWrap.querySelector<HTMLImageElement>("img")!;
@@ -1620,10 +1714,7 @@ export function mountKePage(root: HTMLElement): void {
   });
 
   function selectedCharacter(): KeCharacter | null {
-    return (
-      characters.find((c) => `${c.aid}:${c.cid}:${c.nid}` === selectedKey) ??
-      null
-    );
+    return characters.find((c) => characterKey(c) === selectedKey) ?? null;
   }
 
   /** demo 多角色下，每名角色只看自己的方案。 */
@@ -1657,7 +1748,7 @@ export function mountKePage(root: HTMLElement): void {
 
   // —— 卡片渲染辅助：创建一张角色卡片 button，平铺和分组视图共用 ——
   function makeCharChip(c: KeCharacter, isCurrent: boolean): HTMLButtonElement {
-    const key = `${c.aid}:${c.cid}:${c.nid}`;
+    const key = characterKey(c);
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `ke-char-card-chip${isCurrent ? " is-active" : ""}${c.last_seen_at > Date.now() - 5 * 60_000 ? " is-live" : ""}`;
@@ -1781,7 +1872,7 @@ export function mountKePage(root: HTMLElement): void {
       charStripFlat.hidden = false;
       charStripFlat.replaceChildren();
       for (const c of matched) {
-        charStripFlat.appendChild(makeCharChip(c, `${c.aid}:${c.cid}:${c.nid}` === currentKey));
+        charStripFlat.appendChild(makeCharChip(c, characterKey(c) === currentKey));
       }
       rosterNote.textContent =
         term === ""
@@ -1830,7 +1921,7 @@ export function mountKePage(root: HTMLElement): void {
           const body = document.createElement("div");
           body.className = "ke-roster-group-body";
           for (const c of groupChars) {
-            body.appendChild(makeCharChip(c, `${c.aid}:${c.cid}:${c.nid}` === currentKey));
+            body.appendChild(makeCharChip(c, characterKey(c) === currentKey));
           }
           section.appendChild(body);
         }
@@ -1857,7 +1948,7 @@ export function mountKePage(root: HTMLElement): void {
           const body = document.createElement("div");
           body.className = "ke-roster-group-body";
           for (const c of unknown) {
-            body.appendChild(makeCharChip(c, `${c.aid}:${c.cid}:${c.nid}` === currentKey));
+            body.appendChild(makeCharChip(c, characterKey(c) === currentKey));
           }
           section.appendChild(body);
         }
@@ -3000,6 +3091,8 @@ export function mountKePage(root: HTMLElement): void {
 
   function renderCharCard(): void {
     const character = selectedCharacter();
+    editor.inert = approvingKey !== null && approvingKey === selectedKey;
+    statChars.textContent = String(characters.length);
     if (!character) {
       charCard.hidden = true;
       return;
@@ -3050,7 +3143,6 @@ export function mountKePage(root: HTMLElement): void {
       seenChip.textContent = `最近在线 ${relativeTime(character.last_seen_at)}`;
       charMeta.appendChild(seenChip);
     }
-    statChars.textContent = String(characters.length);
   }
 
   // —— Profile 列表 ——
@@ -5588,8 +5680,10 @@ export function mountKePage(root: HTMLElement): void {
       return;
     }
     status.textContent = "正在加载方案…";
+    const openingKey = selectedKey;
     try {
       const profile = await keFetch<ProfileDetail>(`/api/v1/ke/profiles/${id}`);
+      if (selectedKey !== openingKey || editingId !== id) return;
       sharingControls.reset(profile.sharing ?? null);
       nameInput.value = profile.name;
       configDoc = parseConfig(profile.config_text);
@@ -5614,6 +5708,7 @@ export function mountKePage(root: HTMLElement): void {
       refreshAll();
       status.textContent = "";
     } catch (error) {
+      if (selectedKey !== openingKey || editingId !== id) return;
       formError.hidden = false;
       formError.textContent =
         error instanceof Error ? error.message : "加载失败";
@@ -5621,12 +5716,19 @@ export function mountKePage(root: HTMLElement): void {
     }
   }
 
-  async function reloadProfiles(): Promise<void> {
+  function clearProfiles(): void {
+    profilesHead.hidden = true;
+    profilesWho.textContent = "";
+    profileList.hidden = true;
+    profileList.replaceChildren();
+    statProfiles.textContent = "0";
+    statActive.textContent = "0";
+  }
+
+  async function reloadProfiles(session?: KeTransferSession): Promise<void> {
     const character = selectedCharacter();
     if (!character) {
-      profilesHead.hidden = true;
-      profileList.hidden = true;
-      profileList.innerHTML = "";
+      clearProfiles();
       return;
     }
     if (demo) {
@@ -5637,7 +5739,159 @@ export function mountKePage(root: HTMLElement): void {
     const body = await keFetch<{ profiles: ProfileSummary[] }>(
       `/api/v1/ke/profiles?${query}`,
     );
-    renderProfiles(body.profiles);
+    if (selectedKey === characterKey(character) && (!session || session === transferSession)) {
+      renderProfiles(body.profiles);
+    }
+  }
+
+  function renderTransferRequests(): void {
+    const ownerName = transferSession?.displayName || "你的 LTSD 账号";
+    transferPanel.hidden = transferRequests.length === 0;
+    transferCount.textContent = `${transferRequests.length} 条待处理`;
+    transferList.replaceChildren(...transferRequests.map((request) => {
+      const row = transferTemplate.content.firstElementChild!.cloneNode(true) as HTMLLIElement;
+      row.querySelector("[data-transfer-character]")!.textContent = request.char_name;
+      row.querySelector("[data-transfer-server]")!.textContent =
+        KE_TRANSFER_SERVER_NAMES[request.nid] ?? `LastRO 服务器 #${request.nid}`;
+      row.querySelector("[data-transfer-owner]")!.textContent = ownerName;
+      row.querySelector("[data-transfer-target]")!.textContent = request.target_user.display_name;
+      row.querySelector("[data-transfer-id]")!.textContent = `账号 ID ${request.target_user.id}`;
+      const reject = row.querySelector<HTMLButtonElement>("[data-transfer-reject]")!;
+      const approve = row.querySelector<HTMLButtonElement>("[data-transfer-approve]")!;
+      reject.setAttribute("aria-label", `拒绝「${request.char_name}」的换绑申请`);
+      approve.setAttribute("aria-label", `批准换绑「${request.char_name}」`);
+      reject.disabled = approve.disabled = transferBusy;
+      reject.addEventListener("click", () => void decideTransfer(request, false, reject));
+      approve.addEventListener("click", () => void decideTransfer(request, true, approve));
+      return row;
+    }));
+  }
+
+  async function reloadTransferRequests(session: KeTransferSession): Promise<void> {
+    const { requests = [] } = await keFetch<{ requests: KeTransferRequest[] }>(KE_TRANSFER_REQUESTS_PATH);
+    if (session !== transferSession) return;
+    transferRequests = requests;
+    renderTransferRequests();
+  }
+
+  function loadOwnerTransfers(): void {
+    const session = transferSession;
+    if (!session || !transferReady) return;
+    void reloadTransferRequests(session).catch(() => {
+      if (session === transferSession) {
+        transferStatus.textContent = "暂时无法加载角色换绑申请，请刷新页面。";
+      }
+    });
+  }
+
+  function onTransferSession(state: Readonly<AuthStoreState>, event?: AuthStoreEvent): void {
+    const user = state.status === "active" || state.status === "pending" ? state.user : null;
+    if (user?.id === transferSession?.userId && event?.type !== "identity-changed") {
+      if (user && transferSession && transferSession.displayName !== user.display_name) {
+        transferSession.displayName = user.display_name;
+        for (const name of transferList.querySelectorAll("[data-transfer-owner]")) {
+          name.textContent = user.display_name || "你的 LTSD 账号";
+        }
+      }
+      return;
+    }
+    transferSession = user ? { userId: user.id, displayName: user.display_name } : null;
+    transferRequests = [];
+    transferStatus.textContent = "";
+    approvingKey = null;
+    editor.inert = false;
+    setTransferBusy(false);
+    renderTransferRequests();
+    loadOwnerTransfers();
+  }
+
+  function removeTransferRequest(id: number): void {
+    transferRequests = transferRequests.filter((request) => request.id !== id);
+    renderTransferRequests();
+  }
+
+  async function refreshCharactersAfterApproval(request: KeTransferRequest, session: KeTransferSession): Promise<void> {
+    const roster = await keFetch<{ characters: KeCharacter[] }>(KE_CHARACTERS_PATH).catch(() => null);
+    if (session !== transferSession) return;
+    const previousKey = selectedKey;
+    characters = roster?.characters ?? characters.filter((c) => characterKey(c) !== characterKey(request));
+    if (!selectedCharacter()) selectedKey = characters[0] ? characterKey(characters[0]) : null;
+    const selectionChanged = selectedKey !== previousKey;
+    if (selectionChanged) {
+      selectedJobId = selectedCharacter()?.job_id ?? null;
+      hideForm();
+      clearProfiles();
+      status.textContent = selectedKey ? "" : KE_NO_CHARACTERS;
+    }
+    renderCharacterStrip();
+    renderCharCard();
+    refreshCharacterIcons();
+    if (selectionChanged && selectedKey !== null) await reloadProfiles(session);
+    if (!roster) throw new Error("角色列表刷新失败");
+  }
+
+  function setTransferBusy(busy: boolean): void {
+    transferBusy = busy;
+    for (const button of transferList.querySelectorAll("button")) button.disabled = busy;
+  }
+
+  async function decideTransfer(request: KeTransferRequest, approve: boolean, button: HTMLButtonElement): Promise<void> {
+    const session = transferSession;
+    if (!session || transferBusy || !transferList.contains(button)) return;
+    const key = characterKey(request);
+    if (approve && selectedKey === key && dirty &&
+        !window.confirm("批准后将关闭该角色的编辑器，未保存的更改会丢失。确定批准换绑吗？")) return;
+    const doc = root.ownerDocument;
+    const restoreFocus = doc.activeElement === button;
+    approvingKey = approve ? key : null;
+    editor.inert = approvingKey !== null && approvingKey === selectedKey;
+    setTransferBusy(true);
+    transferStatus.textContent = "正在处理换绑申请…";
+    try {
+      await keFetch<void>(`${KE_TRANSFER_REQUESTS_PATH}/${request.id}/decision`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ approve }),
+      });
+      if (session !== transferSession) return;
+      removeTransferRequest(request.id);
+      const result = approve
+        ? `已批准「${request.char_name}」换绑至「${request.target_user.display_name}」。`
+        : `已拒绝「${request.char_name}」的换绑申请。`;
+      transferStatus.textContent = result;
+      const updates = [reloadTransferRequests(session)];
+      if (approve) updates.push(refreshCharactersAfterApproval(request, session));
+      const settled = await Promise.allSettled(updates);
+      if (session === transferSession && settled.some((update) => update.status === "rejected")) {
+        transferStatus.textContent = `${result}列表暂未更新，请刷新页面。`;
+      }
+    } catch (error) {
+      if (session !== transferSession) return;
+      const message = error instanceof Error ? error.message : "";
+      if (message.startsWith("KE_TRANSFER_STALE:") || message.startsWith("KE_TRANSFER_NOT_FOUND:")) {
+        removeTransferRequest(request.id);
+        transferStatus.textContent = "申请已处理或已失效。";
+        await reloadTransferRequests(session).catch(() => {
+          if (session === transferSession) {
+            transferStatus.textContent = "申请已处理或已失效。列表暂未更新，请刷新页面。";
+          }
+        });
+      } else {
+        transferStatus.textContent = message.startsWith("AUTH:")
+          ? "登录已过期，请重新登录后再处理。"
+          : "暂时无法处理这项申请，请重试。";
+      }
+    } finally {
+      if (session === transferSession) {
+        approvingKey = null;
+        editor.inert = false;
+        setTransferBusy(false);
+        if (restoreFocus && doc.activeElement === doc.body) {
+          const nextFocus = button.isConnected ? button : transferList.querySelector("button") ?? transferStatus;
+          nextFocus.focus({ preventScroll: true });
+        }
+      }
+    }
   }
 
   async function withdrawSharing(): Promise<void> {
@@ -5881,7 +6135,7 @@ export function mountKePage(root: HTMLElement): void {
       characters = buildDemoCharacters();
       demoProfiles = buildDemoProfiles(options);
       const first = characters[0]!;
-      selectedKey = `${first.aid}:${first.cid}:${first.nid}`;
+      selectedKey = characterKey(first);
       selectedJobId = first.job_id ?? null;
       renderCharacterStrip();
       renderCharCard();
@@ -5891,19 +6145,19 @@ export function mountKePage(root: HTMLElement): void {
       return;
     }
     try {
-      const charactersBody = await keFetch<{ characters: KeCharacter[] }>(
-        "/api/v1/ke/characters",
-      );
+      const charactersBody = await keFetch<{ characters: KeCharacter[] }>(KE_CHARACTERS_PATH);
       characters = charactersBody.characters;
+      transferReady = true;
+      loadOwnerTransfers();
       if (characters.length === 0) {
-        status.textContent =
-          "暂无已绑定角色。请先用 KoreEngine 登录角色，然后刷新本页。";
+        status.textContent = KE_NO_CHARACTERS;
         return;
       }
       const query = new URLSearchParams(window.location.search);
       const target = characters.find((character) => character.aid === Number(query.get("aid"))
         && character.cid === Number(query.get("cid")) && character.nid === Number(query.get("nid"))) ?? characters[0]!;
-      selectedKey = `${target.aid}:${target.cid}:${target.nid}`;
+      const initialKey = characterKey(target);
+      selectedKey = initialKey;
       selectedJobId = target.job_id ?? null;
       status.textContent = "";
       renderCharacterStrip();
@@ -5911,11 +6165,15 @@ export function mountKePage(root: HTMLElement): void {
       refreshCharacterIcons();
       await reloadProfiles();
       const requestedProfile = Number(query.get("profile"));
-      if (Number.isSafeInteger(requestedProfile) && requestedProfile > 0) {
+      if (Number.isSafeInteger(requestedProfile) && requestedProfile > 0 && selectedKey === initialKey) {
         const profileList = await keFetch<{ profiles: ProfileSummary[] }>(`/api/v1/ke/profiles?aid=${target.aid}&cid=${target.cid}&nid=${target.nid}`);
-        if (profileList.profiles.some((profile) => profile.id === requestedProfile)) await openEditor(requestedProfile);
+        if (selectedKey === initialKey && profileList.profiles.some((profile) => profile.id === requestedProfile)) await openEditor(requestedProfile);
       }
     } catch (error) {
+      if (!transferReady) {
+        transferReady = true;
+        loadOwnerTransfers();
+      }
       if (error instanceof Error && error.message.startsWith("AUTH:")) {
         status.textContent = "请先登录账号，再回到本页配置挂机方案。";
       } else {
@@ -5925,5 +6183,11 @@ export function mountKePage(root: HTMLElement): void {
     }
   }
 
+  const unsubscribe = demo ? undefined : store.subscribe(onTransferSession);
+  if (!demo) onTransferSession(store.getState());
   void init();
+  return () => {
+    unsubscribe?.();
+    transferSession = null;
+  };
 }

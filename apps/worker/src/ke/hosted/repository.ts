@@ -204,7 +204,7 @@ function readHosted(row: MysqlRow): HostedRow {
   };
 }
 
-function activeCharKey(row: { nid: number; aid: number; cid: number }): string {
+export function activeCharKey(row: { nid: number; aid: number; cid: number }): string {
   return `${row.nid}:${row.aid}:${row.cid}`;
 }
 

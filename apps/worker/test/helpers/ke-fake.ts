@@ -41,6 +41,7 @@ export function makeFakeRepository(): FakeRepository {
       return characters.get(key(aid, cid, nid)) ?? null;
     },
     async insertCharacter(userId, r, now) {
+      if (characters.has(key(r.aid, r.cid, r.nid))) return;
       characters.set(key(r.aid, r.cid, r.nid), {
         aid: r.aid, cid: r.cid, nid: r.nid, user_id: userId,
         char_name: r.char_name, base_level: r.base_level, job_level: r.job_level, job_id: r.job_id,
@@ -53,11 +54,14 @@ export function makeFakeRepository(): FakeRepository {
         char_name: r.char_name, base_level: r.base_level, job_level: r.job_level, job_id: r.job_id, map_name: r.map_name, last_seen_at: now,
       });
     },
-    async transferCharacter(userId, r, now) {
+    async claimUnownedCharacter(userId, r, now) {
       const character = characters.get(key(r.aid, r.cid, r.nid));
-      if (character) Object.assign(character, {
+      if (character?.user_id === null) Object.assign(character, {
         user_id: userId, bound_at: now, char_name: r.char_name, base_level: r.base_level, job_level: r.job_level, job_id: r.job_id, map_name: r.map_name, last_seen_at: now,
       });
+    },
+    async hasPendingCharacterTransfer() {
+      return false;
     },
     async insertInstance(instanceId, userId, r, buildId, _ipHash, _uaHash, now) {
       instances.set(instanceId, {

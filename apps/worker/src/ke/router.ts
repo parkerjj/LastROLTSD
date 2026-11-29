@@ -15,6 +15,7 @@ import { AuthFailure, type AuthRuntime, type EnabledAuthConfig } from '../auth/t
 import { resolveKeConfig, type KeConfig } from './config';
 import { digestToken } from '../auth/crypto';
 import { base64UrlDecode, sha256 } from './crypto';
+import { createCharacterTransferService } from './character-transfer';
 import { createKeRepository, type KeRepository } from './repository';
 import { createKeService, type Attestation, type BindInput, type StartInput } from './service';
 import { createProfileRepository, type ProfileInput, type ProfileRepository } from './profile-repository';
@@ -41,6 +42,7 @@ const encoder = new TextEncoder();
 const KE_RATE_LIMITS = {
   // 多开/多实例：单账号 100 个实例同时启动 + 重试也需要足够额度，60/h 会误伤。
   bindPerSession: { scope: 'ke_bind_session', limit: 600, windowMs: HOUR_MS },
+  transferPerUser: { scope: 'ke_transfer_account', limit: 30, windowMs: HOUR_MS },
   startPerSession: { scope: 'ke_start_session', limit: 600, windowMs: HOUR_MS },
   deviceCodePerIp: { scope: 'ke_device_code_ip', limit: 20, windowMs: HOUR_MS },
   // 查询 + 决定共用：限制已登录账号对验证码的枚举/猜测。
@@ -262,6 +264,7 @@ export function registerKeRoutes(
   activity?: ActivityRecorder,
 ): void {
   const authRuntime = runtime ?? { now: () => Date.now(), fetch: globalThis.fetch };
+  const transfers = database === undefined ? null : createCharacterTransferService(database, authRuntime.now);
   const recorder = activity
     ?? (database ? createActivityRecorder(createActivityRepository(database), env.ENVIRONMENT) : NOOP_ACTIVITY_RECORDER);
   const buildRegistry = database ? createBuildRegistry(database) : undefined;
@@ -386,7 +389,7 @@ export function registerKeRoutes(
 
   // 认证模型：
   // - KE 运行在 IWA（isolated-app://…），与站点跨站，拿不到会话 cookie，只用 `Authorization: Bearer ke1_…`。
-  //   这些端点（bind / start / heartbeat / stop、profiles/active、me、token/revoke）**不接受 cookie**，因此没有 CSRF 面，
+  //   KE 运行时端点和创建换绑申请**不接受 cookie**，因此没有 CSRF 面，
   //   也不能（不应）校验站点 Origin。CORS 的 allow-origin 是 `*`，Bearer 不属于「凭据」，不受该限制。
   // - /ke 网页编辑器与设备授权页与站点同源，用会话 cookie：带 JSON body 的接口要求 application/json，
   //   PUT/DELETE 不在 CORS 允许的方法内；无 body 的写操作以及设备授权的决定，额外校验 Origin（assertTrustedWriteOrigin），
@@ -421,6 +424,20 @@ export function registerKeRoutes(
           userId: identity.userId, event: 'KE_BIND', result: 'FAILURE', character: characterOf(input.report), ref: input.instanceId, requestId: requestId(c.req.raw),
         });
       }
+      return routeFailure(c, error);
+    }
+  });
+
+  app.post('/api/v1/ke/character-transfer-requests', async (c: any) => {
+    const handlers = setup();
+    if (!handlers || !transfers) return unavailable(c);
+    try {
+      const identity = await bearerIdentity(handlers, c.req.raw);
+      const body = await readKeJson(c.req.raw, GENERAL_JSON_LIMIT);
+      const character = characterOf(parseCharacterReport(body));
+      await assertKeRateLimit(handlers, { kind: 'action', value: `user:${identity.userId}` }, KE_RATE_LIMITS.transferPerUser, authRuntime.now);
+      return c.json(await transfers.request(identity.userId, character), 200, { 'cache-control': 'no-store' });
+    } catch (error) {
       return routeFailure(c, error);
     }
   });
@@ -740,6 +757,32 @@ export function registerKeRoutes(
       const identity = await createSessionService(handlers.authRepository, handlers.authConfig, authRuntime).authenticate(c.req.raw);
       const characters = await handlers.keRepository.listCharacters(Number(identity.userId));
       return c.json({ characters }, 200, { 'cache-control': 'no-store' });
+    } catch (error) {
+      return routeFailure(c, error);
+    }
+  });
+
+  app.get('/api/v1/ke/character-transfer-requests', async (c: any) => {
+    const handlers = setup();
+    if (!handlers || !transfers) return unavailable(c);
+    try {
+      const identity = await createSessionService(handlers.authRepository, handlers.authConfig, authRuntime).authenticate(c.req.raw);
+      return c.json(await transfers.list(identity.userId), 200, { 'cache-control': 'no-store' });
+    } catch (error) {
+      return routeFailure(c, error);
+    }
+  });
+
+  app.post('/api/v1/ke/character-transfer-requests/:id/decision', async (c: any) => {
+    const handlers = setup();
+    if (!handlers || !transfers) return unavailable(c);
+    try {
+      assertTrustedWriteOrigin(c.req.raw, handlers.authConfig);
+      const identity = await createSessionService(handlers.authRepository, handlers.authConfig, authRuntime).authenticate(c.req.raw);
+      const body = await readKeJson(c.req.raw, GENERAL_JSON_LIMIT);
+      if (typeof body.approve !== 'boolean') throw new KeFailure('KE_BAD_REQUEST', 400, '请求字段无效');
+      await transfers.decide(identity.userId, parseRowId(c.req.param('id')), body.approve);
+      return c.newResponse(null, 204, { 'cache-control': 'no-store' });
     } catch (error) {
       return routeFailure(c, error);
     }

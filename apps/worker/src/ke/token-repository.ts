@@ -24,7 +24,7 @@ export interface TokenRow {
 /** Bearer 校验通过后的最小身份信息。 */
 export interface BearerRecord {
   id: number;
-  user_id: number;
+  user_id: string;
   last_used_at: number;
 }
 
@@ -193,7 +193,7 @@ export function createTokenRepository(database: MysqlDatabase): TokenRepository 
 
     async readBearer(digest, now) {
       const row = await database.first<MysqlRow>(
-        `SELECT t.id, t.user_id, t.last_used_at
+        `SELECT t.id, CAST(t.user_id AS CHAR) AS user_id, t.last_used_at
          FROM ke_tokens AS t
          INNER JOIN auth_users AS u ON u.id = t.user_id
          WHERE t.token_digest = ?
@@ -206,7 +206,7 @@ export function createTokenRepository(database: MysqlDatabase): TokenRepository 
          LIMIT 1`,
         [digest, now],
       );
-      return row === null ? null : { id: asNumber(row.id), user_id: asNumber(row.user_id), last_used_at: asNumber(row.last_used_at) };
+      return row === null ? null : { id: asNumber(row.id), user_id: String(row.user_id), last_used_at: asNumber(row.last_used_at) };
     },
 
     async touchToken(id, now, expiresAt) {
