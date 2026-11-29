@@ -42,8 +42,9 @@ describe('Worker MySQL connection ownership', () => {
     const body = await response.json() as { error: { request_id: string } };
     expect(body.error.request_id).toBe(response.headers.get('x-request-id'));
     expect(response.headers.get('cache-control')).toBe('no-store');
-    // Routine unauthorized responses are intentionally not persisted as Worker errors.
-    expect(errors).not.toHaveBeenCalled();
+    expect(errors.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(expect.objectContaining({
+      metric: 'lastroweb.request', status: 401, error_code: 'unauthorized', request_id: body.error.request_id,
+    }));
   });
 
   it('isolates concurrent direct uploads by source and per-request limits', async () => {

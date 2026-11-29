@@ -130,7 +130,9 @@ describe('guestbook routes', () => {
     expect(catalogCalls).toBe(0);
     const trade = await post(app, '/api/v1/guestbook', { category: 'buy', itemId: 100, isZeny: false, content: '收购', duration: '1d' });
     expect(trade.status).toBe(500);
-    await expect(trade.json()).resolves.toMatchObject({ error: { code: 'internal_error', message: 'Internal Server Error' } });
+    await expect(trade.json()).resolves.toMatchObject({
+      error: { code: 'internal_error', message: '无法确认留言操作是否完成，请刷新留言板查看后再试', retryable: true },
+    });
     expect(catalogCalls).toBe(1);
   });
 

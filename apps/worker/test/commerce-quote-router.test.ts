@@ -6,7 +6,8 @@ import type { AuthRepository } from '../src/auth/repository';
 import type { AuthIdentity, AuthSessionResponse, AuthRuntime, EnabledAuthConfig } from '../src/auth/types';
 import { registerCommerceQuoteRoute } from '../src/commerce/router';
 import type { QuoteAccountState, QuoteDependencies, QuoteRepository } from '../src/commerce/quotes';
-import { StripeRequestError } from '../src/commerce/stripe-client';
+import { createStripeClient, StripeRequestError } from '../src/commerce/stripe-client';
+import { previewPromotion } from '../src/commerce/promotion-preview';
 
 const NOW = 1_800_000_000_000;
 const ORIGIN = 'https://ltsd.example';
@@ -200,6 +201,56 @@ describe('commerce quote route', () => {
     expect(response.status).toBe(404);
     expect(body).not.toContain('999');
     expect(body).not.toContain('player@example.test');
+  });
+
+  it.each([
+    {
+      stripeStatus: 400,
+      stripeMessage: 'This promotion code cannot be redeemed because the associated customer has prior transactions.',
+      expectedStatus: 400,
+      expectedCode: 'COMMERCE_PROMOTION_FIRST_ORDER_ONLY',
+      guidance: '仅限首单',
+      reason: 'first_order_only',
+    },
+    {
+      stripeStatus: 403,
+      stripeMessage: 'Invoice preview is disabled for person@example.test named PrivateProfileFixture',
+      expectedStatus: 503,
+      expectedCode: 'COMMERCE_PROMOTION_UNAVAILABLE',
+      guidance: '移除优惠码',
+    },
+  ])('classifies a Stripe $stripeStatus without an error code and logs its diagnostics', async ({ stripeStatus, stripeMessage, expectedStatus, expectedCode, guidance, reason }) => {
+    const stripe = createStripeClient({
+      apiVersion: 'test',
+      secretKey: 'sk_test_fixture',
+      fetch: async (url) => String(url).includes('/promotion_codes')
+        ? Response.json({ data: [{ id: 'promo_welcome', code: 'WELCOME', active: true, promotion: { type: 'coupon', coupon: 'welcome' } }] })
+        : Response.json({ error: { type: 'invalid_request_error', message: stripeMessage } }, {
+          status: stripeStatus, headers: { 'request-id': 'req_test_preview' },
+        }),
+    });
+    const fixture = await setup({ previewPromotion: (promotionCode, items) => previewPromotion({ promotionCode, items, customerId: 'cus_test' }, stripe) });
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const response = await postQuote(fixture.app, {
+        selection: [{ type: 'slot_add', quantity: 1, term_days: 30 }], promotion_code: 'WELCOME',
+      }, fixture.csrfToken);
+      expect(response.status).toBe(expectedStatus);
+      const body = await response.json() as { error: { request_id: string } };
+      expect(body).toMatchObject({ error: { code: expectedCode, message: expect.stringContaining(guidance) } });
+      expect(JSON.stringify(body)).not.toContain(stripeMessage);
+      expect(fixture.quoteRepository.insertQuote).not.toHaveBeenCalled();
+      const event = errorLog.mock.calls.map(([line]) => JSON.parse(String(line)))
+        .find((entry) => entry.metric === 'commerce.request_failure');
+      expect(event).toMatchObject({
+        request_id: body.error.request_id, stripe_status: stripeStatus, stripe_request_id: 'req_test_preview',
+        stripe_endpoint: '/invoices/create_preview', stripe_error_type: 'invalid_request_error',
+        ...(reason ? { stripe_reason: reason } : {}),
+      });
+      expect(JSON.stringify(event)).not.toMatch(/person@example\.test|PrivateProfileFixture/u);
+    } finally {
+      errorLog.mockRestore();
+    }
   });
 
   it('maps database errors to a fixed response without leaking driver details', async () => {

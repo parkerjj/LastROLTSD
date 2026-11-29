@@ -1,4 +1,5 @@
-import { authApi, AuthApiError, type AuthApiClient } from './api';
+import { authApi, type AuthApiClient } from './api';
+import { userErrorMessage } from '../request-error';
 import { mountAuthDialogs } from './dialogs';
 import { authStore, type AuthStore, type AuthStoreState } from './store';
 
@@ -36,11 +37,7 @@ export function mountAuthNav(root: ParentNode, store: AuthStore = authStore, api
     }).catch((error: unknown) => {
       if (button.isConnected) button.disabled = false;
       const status = slot.querySelector<HTMLElement>('[data-auth-message]');
-      const message = error instanceof AuthApiError && error.status === 401
-        ? '登录状态已失效，请重新登录'
-        : error instanceof AuthApiError
-          ? error.message
-          : '退出失败，请重试';
+      const message = userErrorMessage(error, '退出失败，请重试。');
       if (status) status.textContent = message;
       else appendMessage(slot, message);
     });

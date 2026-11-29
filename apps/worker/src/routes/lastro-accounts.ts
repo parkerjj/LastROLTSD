@@ -1,6 +1,5 @@
 import type { Hono } from 'hono';
-import { jsonError, requestId } from '../middleware/errors';
-import { logError } from '../observability';
+import { jsonError, markExpectedUpstreamFailure, requestId } from '../middleware/errors';
 
 const UPSTREAM_ORIGIN = 'https://game.lastro.cn';
 const MAX_BODY_BYTES = 4 * 1024;
@@ -53,9 +52,12 @@ export function registerLastroAccountRoute(app: Hono<any>): void {
     form.set(`${SERVER_FORM_PREFIX[nid]}[userid]`, userid);
     form.set(`${SERVER_FORM_PREFIX[nid]}[user_pass]`, userPass);
 
-    let upstreamText: string;
+    const upstreamFailure = (message: string): Response =>
+      markExpectedUpstreamFailure(jsonError('upstream_unavailable', message, 502, id, { retryable: true }));
+    const signal = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS);
+    let upstream: Response;
     try {
-      const upstream = await fetch(`${UPSTREAM_ORIGIN}/?r=mn/search&nid=${nid}`, {
+      upstream = await fetch(`${UPSTREAM_ORIGIN}/?r=mn/search&nid=${nid}`, {
         method: 'POST',
         headers: {
           accept: 'application/json, text/javascript, */*; q=0.01',
@@ -63,29 +65,24 @@ export function registerLastroAccountRoute(app: Hono<any>): void {
           'x-requested-with': 'XMLHttpRequest',
         },
         body: form.toString(),
-        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+        signal,
       });
-      if (!upstream.ok) {
-        logError('lastroweb.lastro_account_upstream_status', new Error(`upstream status ${upstream.status}`), { request_id: id });
-        return jsonError('upstream_unavailable', 'LastRO 官方接口暂时不可用，请稍后再试', 502, id, { retryable: true });
-      }
-      upstreamText = await upstream.text();
-    } catch (error) {
-      logError('lastroweb.lastro_account_upstream_error', error, { request_id: id });
-      return jsonError('upstream_unavailable', '无法连接 LastRO 官方服务器，请稍后再试', 502, id, { retryable: true });
+    } catch {
+      return upstreamFailure('无法连接 LastRO 官方服务器，请稍后再试');
     }
+    if (!upstream.ok) return upstreamFailure('LastRO 官方接口暂时不可用，请稍后再试');
 
     let payload: unknown;
     try {
-      payload = JSON.parse(upstreamText);
+      payload = await upstream.json();
     } catch {
-      return jsonError('upstream_unavailable', 'LastRO 官方接口返回异常，请稍后再试', 502, id, { retryable: true });
+      return upstreamFailure('LastRO 官方接口返回异常，请稍后再试');
     }
 
     if (payload === 1) return c.json({ state: 'auth_failed' }, 200, { 'cache-control': 'no-store' });
     if (payload === 2) return c.json({ state: 'offline' }, 200, { 'cache-control': 'no-store' });
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-      return jsonError('upstream_unavailable', 'LastRO 官方接口返回异常，请稍后再试', 502, id, { retryable: true });
+      return upstreamFailure('LastRO 官方接口返回异常，请稍后再试');
     }
     return c.json({ state: 'online', data: payload }, 200, { 'cache-control': 'no-store' });
   });

@@ -3,6 +3,8 @@
 // 规则表行化、低频列收进「高级」；未保存更改在编辑头与右栏双处提示，切换前需确认。仅通过 /ke/my 访问，站内不挂入口。
 
 import { openWorldmapPicker } from "./ke-worldmap";
+import { fetchResponse, readJsonResponse, RequestError, UserMessageError, userErrorMessage } from "./request-error";
+import { copyText } from "./clipboard";
 import {
   BLOCK_DEFS,
   CONFIG_SCALARS,
@@ -625,22 +627,12 @@ interface MapMobsData {
 }
 
 export async function keFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetchResponse(path, {
     ...init,
     credentials: "same-origin",
     cache: KE_FETCH_CACHE,
   });
-  if (response.status === 204) return undefined as T;
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as {
-      error?: { code?: string; message?: string };
-    } | null;
-    const code = body?.error?.code ?? "REQUEST_FAILED";
-    const message = body?.error?.message ?? "请求失败";
-    if (response.status === 401) throw new Error(`AUTH:${message}`);
-    throw new Error(`${code}:${message}`);
-  }
-  return (await response.json()) as T;
+  return readJsonResponse<T>(response);
 }
 
 function relativeTime(timestamp: number): string {
@@ -659,6 +651,7 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
   const demo = isLocalDemoMode(root.ownerDocument.defaultView?.location);
   let characters: KeCharacter[] = [];
   let selectedKey: string | null = null;
+  let profileListRequest = 0;
   let transferRequests: KeTransferRequest[] = [];
   let transferSession: KeTransferSession | null = null;
   let transferReady = false;
@@ -1796,7 +1789,18 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
       hideForm();
       renderCharCard();
       renderCharacterStrip();
-      void reloadProfiles();
+      clearProfiles();
+      status.textContent = "正在加载角色方案…";
+      const loading = reloadProfiles();
+      const request = profileListRequest;
+      void loading.then(
+        () => { if (selectedKey === key && request === profileListRequest) status.textContent = ""; },
+        (error: unknown) => {
+          if (selectedKey === key && request === profileListRequest) {
+            status.textContent = userErrorMessage(error, "暂时无法加载角色方案，请再次点击角色重试。");
+          }
+        },
+      );
     });
     return btn;
   }
@@ -3225,10 +3229,9 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
         copyCode.className = "ke-btn-ghost";
         copyCode.textContent = "复制分享码";
         copyCode.addEventListener("click", () => {
-          void navigator.clipboard.writeText(profile.sharing!.share_code).then(
-            () => { status.textContent = "分享码已复制。"; },
-            () => { status.textContent = "复制失败，请手动复制分享码。"; },
-          );
+          void copyText(root.ownerDocument, profile.sharing!.share_code).then((copied) => {
+            status.textContent = copied ? "分享码已复制。" : "复制失败，请手动复制分享码。";
+          });
         });
         sharing.appendChild(copyCode);
         card.appendChild(sharing);
@@ -3310,7 +3313,7 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
   ): Promise<string> {
     if (demo) {
       const source = demoProfiles.find((profile) => profile.id === sourceId);
-      if (!source) throw new Error("找不到这套演示方案，请刷新后重试。");
+      if (!source) throw new UserMessageError("找不到这套演示方案，请刷新后重试。");
       const targetProfiles = demoProfiles.filter(
         (profile) =>
           profile.aid === target.aid &&
@@ -3654,7 +3657,7 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
     } catch (error) {
       copyError.hidden = false;
       copyError.textContent =
-        error instanceof Error ? error.message : "复制失败";
+        userErrorMessage(error, "方案未能复制，请稍后重试。");
       copyConfirm.disabled = false;
     } finally {
       copyConfirm.textContent = "确认复制";
@@ -5711,7 +5714,7 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
       if (selectedKey !== openingKey || editingId !== id) return;
       formError.hidden = false;
       formError.textContent =
-        error instanceof Error ? error.message : "加载失败";
+        userErrorMessage(error, "暂时无法打开方案，请稍后重试。");
       status.textContent = "";
     }
   }
@@ -5726,6 +5729,7 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
   }
 
   async function reloadProfiles(session?: KeTransferSession): Promise<void> {
+    const request = ++profileListRequest;
     const character = selectedCharacter();
     if (!character) {
       clearProfiles();
@@ -5739,8 +5743,22 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
     const body = await keFetch<{ profiles: ProfileSummary[] }>(
       `/api/v1/ke/profiles?${query}`,
     );
-    if (selectedKey === characterKey(character) && (!session || session === transferSession)) {
+    if (request === profileListRequest && selectedKey === characterKey(character) && (!session || session === transferSession)) {
       renderProfiles(body.profiles);
+    }
+  }
+
+  async function refreshAfterProfileChange(success: string): Promise<void> {
+    const key = selectedKey;
+    const loading = reloadProfiles();
+    const request = profileListRequest;
+    try {
+      await loading;
+      if (key === selectedKey && request === profileListRequest) status.textContent = success;
+    } catch (error) {
+      if (key === selectedKey && request === profileListRequest) {
+        status.textContent = `${success}${userErrorMessage(error, "方案列表暂未更新，请刷新页面。")}`;
+      }
     }
   }
 
@@ -5777,9 +5795,9 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
   function loadOwnerTransfers(): void {
     const session = transferSession;
     if (!session || !transferReady) return;
-    void reloadTransferRequests(session).catch(() => {
+    void reloadTransferRequests(session).catch((error: unknown) => {
       if (session === transferSession) {
-        transferStatus.textContent = "暂时无法加载角色换绑申请，请刷新页面。";
+        transferStatus.textContent = userErrorMessage(error, "暂时无法加载角色换绑申请，请刷新页面。");
       }
     });
   }
@@ -5867,8 +5885,7 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
       }
     } catch (error) {
       if (session !== transferSession) return;
-      const message = error instanceof Error ? error.message : "";
-      if (message.startsWith("KE_TRANSFER_STALE:") || message.startsWith("KE_TRANSFER_NOT_FOUND:")) {
+      if (error instanceof RequestError && (error.code === "KE_TRANSFER_STALE" || error.code === "KE_TRANSFER_NOT_FOUND")) {
         removeTransferRequest(request.id);
         transferStatus.textContent = "申请已处理或已失效。";
         await reloadTransferRequests(session).catch(() => {
@@ -5877,9 +5894,7 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
           }
         });
       } else {
-        transferStatus.textContent = message.startsWith("AUTH:")
-          ? "登录已过期，请重新登录后再处理。"
-          : "暂时无法处理这项申请，请重试。";
+        transferStatus.textContent = userErrorMessage(error, "暂时无法处理这项申请，请重试。");
       }
     } finally {
       if (session === transferSession) {
@@ -5912,9 +5927,9 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
       await keFetch<void>(`/api/v1/ke/profiles/${editingId}/sharing`, { method: "DELETE" });
       sharingControls.markWithdrawn();
       sharingControls.message("已撤回。保存时重新勾选可恢复原分享码。");
-      await reloadProfiles();
+      await refreshAfterProfileChange("共享配置已撤回。");
     } catch (error) {
-      sharingControls.message(error instanceof Error ? error.message : "撤回失败");
+      sharingControls.message(userErrorMessage(error, "共享配置未能撤回，请稍后重试。"));
     } finally {
       sharingControls.setBusy(false);
     }
@@ -5937,9 +5952,9 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
       await keFetch<void>(`/api/v1/ke/profiles/${id}/activate`, {
         method: "POST",
       });
-      await reloadProfiles();
+      await refreshAfterProfileChange("方案已激活。");
     } catch (error) {
-      status.textContent = error instanceof Error ? error.message : "激活失败";
+      status.textContent = userErrorMessage(error, "方案未能激活，请稍后重试。");
     }
   }
 
@@ -5954,9 +5969,9 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
     }
     try {
       await keFetch<void>(`/api/v1/ke/profiles/${id}`, { method: "DELETE" });
-      await reloadProfiles();
+      await refreshAfterProfileChange("方案已删除。");
     } catch (error) {
-      status.textContent = error instanceof Error ? error.message : "删除失败";
+      status.textContent = userErrorMessage(error, "方案未能删除，请稍后重试。");
     }
   }
 
@@ -6069,11 +6084,11 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
         });
       }
       hideForm();
-      await reloadProfiles();
+      await refreshAfterProfileChange("方案已保存。");
     } catch (error) {
       formError.hidden = false;
       formError.textContent =
-        error instanceof Error ? error.message : "保存失败";
+        userErrorMessage(error, "方案未能保存，请稍后重试。");
     } finally {
       sharingControls.setBusy(false);
     }
@@ -6174,11 +6189,11 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
         transferReady = true;
         loadOwnerTransfers();
       }
-      if (error instanceof Error && error.message.startsWith("AUTH:")) {
+      if (error instanceof RequestError && error.status === 401) {
         status.textContent = "请先登录账号，再回到本页配置挂机方案。";
       } else {
         status.textContent =
-          error instanceof Error ? error.message : "加载失败";
+          userErrorMessage(error, "暂时无法加载角色或方案，请稍后刷新页面。");
       }
     }
   }

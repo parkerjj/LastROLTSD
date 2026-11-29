@@ -20,7 +20,7 @@ interface SharedRouteContext {
   sharedProfileService: SharedProfileService;
 }
 interface SharedRouteOptions {
-  setup(): SharedRouteContext | null;
+  setup(request: Request): SharedRouteContext | null;
   runtime: AuthRuntime;
   readJson(request: Request, maxBytes: number): Promise<Record<string, unknown>>;
   rateLimit(
@@ -66,7 +66,7 @@ function copyInput(body: Record<string, unknown>) {
 export function registerSharedProfileRoutes(app: Hono<any>, options: SharedRouteOptions): void {
   // These routes share the account setup with the editor, without KE license or email-verification gates.
   const handle = (write: boolean, work: (c: any, handlers: SharedRouteContext, userId: string) => Promise<Response>) => async (c: any) => {
-    const handlers = options.setup();
+    const handlers = options.setup(c.req.raw);
     if (!handlers) return options.unavailable(c);
     try {
       if (write) assertTrustedWriteOrigin(c.req.raw, handlers.authConfig);

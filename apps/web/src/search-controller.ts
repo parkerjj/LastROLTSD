@@ -1,4 +1,5 @@
 import type { ListingSearchResult, SearchFilters, SearchPage } from './types';
+import { userErrorMessage } from './request-error';
 
 export interface SearchApi {
   search(filters: SearchFilters, signal?: AbortSignal): Promise<SearchPage<ListingSearchResult>>;
@@ -88,7 +89,7 @@ export class SearchController {
       };
     } catch (error) {
       if (controller.signal.aborted || requestId !== this.requestId) return;
-      this.state = { ...this.state, loading: false, error: error instanceof Error ? error.message : '查询失败', page: null, pageIndex, canGoPrev: pageIndex > 0 };
+      this.state = { ...this.state, loading: false, error: userErrorMessage(error, '市场查询未完成，请稍后重试。'), page: null, pageIndex, canGoPrev: pageIndex > 0 };
     }
   }
 }

@@ -38,6 +38,35 @@ function repo(hash: string, status: 'active' | 'disabled' = 'active'): MarketRep
 }
 
 describe('upload route', () => {
+  it('logs the original limiter exception without changing the upload error envelope', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const key = 'route-secret';
+      const app = new Hono();
+      registerUploadRoute(app, {
+        ENVIRONMENT: 'test', BUILD_VERSION: 'test', MAX_BODY_BYTES: 512 * 1024,
+        UPLOAD_LIMITER: {
+          async fetch() { throw new TypeError('limiter transport failed'); },
+          connect() { throw new Error('Unexpected socket connection'); },
+        },
+      }, repo(await hashApiKey(key)), { async applyBatchObservations() {
+        throw new Error('upload must stop at the limiter');
+      } });
+      const response = await app.request('/api/v1/market/upload', {
+        method: 'POST', headers: { authorization: `Bearer ${key}`, 'cf-ray': 'upload-limiter' }, body: '{}',
+      });
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { code: 'limiter_unavailable', request_id: 'upload-limiter', retryable: true },
+      });
+      expect(errors.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
+        expect.objectContaining({ metric: 'lastroweb.upload_error', request_id: 'upload-limiter', error_class: 'TypeError' }),
+      );
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it('retains validation precedence and fixed byte-limit errors above a higher configured cap', async () => {
     const key = 'route-secret';
     const app = new Hono();
@@ -103,7 +132,7 @@ describe('upload route', () => {
     expect((await limited.json() as { error: { code: string } }).error.code).toBe('payload_too_large');
   });
 
-  it('keeps disabled-source diagnostics out of logs for expected 403 responses', async () => {
+  it('logs a disabled-source 403 without authorization credentials', async () => {
     const key = 'route-secret';
     const app = new Hono();
     const repository = repo(await hashApiKey(key), 'disabled');
@@ -114,7 +143,10 @@ describe('upload route', () => {
       const response = await app.request('/api/v1/market/upload', { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', 'idempotency-key': 'snap/0' }, body: JSON.stringify(heartbeatPayload) });
       expect(response.status).toBe(403);
       expect(output).not.toHaveBeenCalled();
-      expect(errors).not.toHaveBeenCalled();
+      expect(errors.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
+        expect.objectContaining({ metric: 'lastroweb.upload_error', status: 403, code: 'source_disabled' }),
+      );
+      expect(JSON.stringify(errors.mock.calls)).not.toContain(key);
     } finally {
       output.mockRestore();
       errors.mockRestore();
@@ -140,7 +172,7 @@ describe('upload route', () => {
     }
   });
 
-  it('does not emit error logs for malformed JSON, unknown fields, or invalid idempotency values', async () => {
+  it('logs invalid upload requests without input fields or credentials', async () => {
     const key = 'route-secret';
     const app = new Hono();
     registerUploadRoute(app, { ENVIRONMENT: 'test', BUILD_VERSION: 'test', MAX_BODY_BYTES: 512 * 1024 }, repo(await hashApiKey(key)), { applyBatchObservations: async () => ({ processedListings: 0, changedListings: 0, soldEvents: 0 }) });
@@ -155,7 +187,7 @@ describe('upload route', () => {
         const response = await app.request('/api/v1/market/upload', { method: 'POST', headers: { authorization: `Bearer ${key}`, 'idempotency-key': idempotencyKey }, body });
         expect(response.status).toBe(status);
       }
-      expect(errors).not.toHaveBeenCalled();
+      expect(errors).toHaveBeenCalledTimes(3);
       const logs = JSON.stringify([...output.mock.calls, ...errors.mock.calls]);
       for (const value of ['private-payload', 'secret-value', 'private-field-name', 'private-key', key, 'vendor-account']) expect(logs).not.toContain(value);
     } finally {
@@ -173,7 +205,7 @@ describe('upload route', () => {
     const response = await app.request('/api/v1/market/upload', { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', 'idempotency-key': 'snap/0' }, body: JSON.stringify(heartbeatPayload) });
     expect(response.status).toBe(500);
     const body = await response.json() as { error: { message: string; retryable: boolean } };
-    expect(body.error.message).toBe('Unexpected internal error');
+    expect(body.error.message).toBe('Upload could not be completed. Retry with the same Idempotency-Key.');
     expect(body.error.message).not.toContain('SQLITE');
     expect(body.error.retryable).toBe(true);
   });

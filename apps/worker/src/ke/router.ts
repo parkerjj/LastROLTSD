@@ -1,8 +1,8 @@
 import type { Hono } from 'hono';
 import type { MysqlDatabase } from '../db/mysql-client';
 import type { AppEnv } from '../env';
-import { jsonError, requestId } from '../middleware/errors';
-import { logError } from '../observability';
+import { jsonError, logRequestError, requestId } from '../middleware/errors';
+import { logInfo } from '../observability';
 import { createActivityRecorder, NOOP_ACTIVITY_RECORDER, type ActivityRecorder } from '../activity/recorder';
 import { createActivityRepository } from '../activity/repository';
 import { readAuthJson } from '../auth/body';
@@ -50,14 +50,17 @@ const KE_RATE_LIMITS = {
 } as const;
 
 function jsonFailure(c: any, code: string, message: string, status: number, details?: Record<string, unknown>): Response {
-  const id = typeof c.get === 'function' ? c.get('requestId') : requestId(c.req.raw);
+  const id = (typeof c.get === 'function' ? c.get('requestId') : undefined) ?? requestId(c.req.raw);
   // jsonError 只支持 retryable/action 两个附加字段；结构化详情（如 active_instances）以 JSON 字符串放进 action，
   // KE 客户端按约定 JSON.parse(error.action) 读取。此契约需与 KE 端钉死。
-  return jsonError(code, message, status, id, details === undefined ? {} : { action: JSON.stringify(details) });
+  return jsonError(code, message, status, id, {
+    ...(status === 503 ? { retryable: true } : {}),
+    ...(details === undefined ? {} : { action: JSON.stringify(details) }),
+  });
 }
 
 function unavailable(c: any): Response {
-  return jsonFailure(c, 'KE_UNAVAILABLE', '授权服务暂不可用', 503);
+  return jsonFailure(c, 'KE_UNAVAILABLE', '授权服务暂不可用，请稍后重试', 503);
 }
 
 function characterOf(report: CharacterReport): { aid: number; cid: number; nid: number } {
@@ -69,6 +72,8 @@ function isCharacterBound(error: unknown): boolean {
 }
 
 function routeFailure(c: any, error: unknown): Response {
+  const status = error instanceof KeFailure || error instanceof AuthFailure ? error.status : 503;
+  if (status >= 500) logRequestError('lastroweb.ke_error', error, c.req.raw, { status });
   if (error instanceof KeFailure) return jsonFailure(c, error.code, error.publicMessage, error.status, error.details);
   if (error instanceof AuthFailure) {
     if (error.status === 401) return jsonFailure(c, 'KE_AUTH_UNAUTHENTICATED', error.publicMessage, 401);
@@ -277,14 +282,15 @@ export function registerKeRoutes(
   let sharedProfileService: SharedProfileService | null = null;
   let authConfig: EnabledAuthConfig | null | undefined;
 
-  const setup = (): { authConfig: EnabledAuthConfig; authRepository: ReturnType<typeof createAuthRepository>; keRepository: KeRepository; profileRepository: ProfileRepository; tokenRepository: TokenRepository } | null => {
+  const setup = (request: Request): { authConfig: EnabledAuthConfig; authRepository: ReturnType<typeof createAuthRepository>; keRepository: KeRepository; profileRepository: ProfileRepository; tokenRepository: TokenRepository } | null => {
     if (database === undefined) return null;
     if (authConfig === undefined) {
       try {
         const candidate = resolveAuthConfig(env);
         authConfig = candidate.enabled ? candidate : null;
-      } catch {
-        authConfig = null;
+      } catch (error) {
+        logRequestError('lastroweb.ke_error', error, request, { operation: 'resolve_auth_config', status: 503 });
+        return null;
       }
     }
     if (authConfig === null) return null;
@@ -298,8 +304,8 @@ export function registerKeRoutes(
   };
 
   registerSharedProfileRoutes(app, {
-    setup: () => {
-      const handlers = setup();
+    setup: (request) => {
+      const handlers = setup(request);
       if (!handlers || database === undefined) return null;
       sharedProfileService ??= createSharedProfileService(createSharedProfileRepository(database), authRuntime.now);
       return { ...handlers, sharedProfileService };
@@ -313,21 +319,21 @@ export function registerKeRoutes(
 
   // 仅授权端点（bind/start/heartbeat/stop）依赖 license 私钥与 K_core；Profile/角色列表只依赖账号体系，
   // 因此 KE 密钥未配置或配置有误时，配置编辑器仍可使用。
-  const licenseSetup = async (): Promise<(NonNullable<ReturnType<typeof setup>> & { keConfig: KeConfig }) | null> => {
-    const handlers = setup();
+  const licenseSetup = async (request: Request): Promise<(NonNullable<ReturnType<typeof setup>> & { keConfig: KeConfig }) | null> => {
+    const handlers = setup(request);
     if (!handlers || !buildRegistry) return null;
     try {
       // 每次读取 policy，首次登记启用后立即忽略旧 secret；数据库异常不得降级到 bootstrap。
       const enforced = await buildRegistry.isEnforced();
       const keConfig = resolveKeConfig(env, handlers.authConfig, enforced ? 'enforced' : 'bootstrap');
       return { ...handlers, keConfig };
-    } catch {
+    } catch (error) {
+      logRequestError('lastroweb.ke_error', error, request, { operation: 'resolve_license_config', status: 503 });
       return null;
     }
   };
 
   registerHostedRoutes(app, {
-    setup,
     licenseSetup,
     repository: () => {
       if (database === undefined) return null;
@@ -338,7 +344,7 @@ export function registerKeRoutes(
     rateLimit: assertKeRateLimit,
     failure: routeFailure,
     unavailable,
-    log: (event, detail) => console.log(JSON.stringify({ event, ...detail })),
+    log: logInfo,
     ...(env.AGENT_HUB
       ? {
         notify: (agentIds) => notifyAgents(env.AGENT_HUB, agentIds),
@@ -383,7 +389,7 @@ export function registerKeRoutes(
       const issued = await tokenService(handlers).authenticate(`Bearer ${accessToken}`);
       await recorder.record(request, { userId: issued.userId, event: 'KE_DEVICE_TOKEN', requestId: requestId(request) });
     } catch (error) {
-      logError('lastroweb.activity_log_error', error, { event: 'KE_DEVICE_TOKEN' });
+      logRequestError('lastroweb.activity_log_error', error, request, { event: 'KE_DEVICE_TOKEN' });
     }
   };
 
@@ -395,7 +401,7 @@ export function registerKeRoutes(
   //   PUT/DELETE 不在 CORS 允许的方法内；无 body 的写操作以及设备授权的决定，额外校验 Origin（assertTrustedWriteOrigin），
   //   补上 SameSite=Lax 拦不住的同站其他来源（兄弟子域）。
   app.post('/api/v1/ke/instances/bind', async (c: any) => {
-    const handlers = await licenseSetup();
+    const handlers = await licenseSetup(c.req.raw);
     if (!handlers) return unavailable(c);
     let identity: (BearerIdentity & { hosted?: HostedPrincipal }) | undefined;
     let input: BindInput | undefined;
@@ -429,7 +435,7 @@ export function registerKeRoutes(
   });
 
   app.post('/api/v1/ke/character-transfer-requests', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers || !transfers) return unavailable(c);
     try {
       const identity = await bearerIdentity(handlers, c.req.raw);
@@ -444,7 +450,7 @@ export function registerKeRoutes(
 
   // 登录前领取模块密钥：脱机版的 network 模块必须先解密才能登录；bind 时已经太晚。
   app.post('/api/v1/ke/modules/keys', async (c: any) => {
-    const handlers = await licenseSetup();
+    const handlers = await licenseSetup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const identity = await bearerIdentity(handlers, c.req.raw);
@@ -461,7 +467,7 @@ export function registerKeRoutes(
   });
 
   app.post('/api/v1/ke/instances/:id/start', async (c: any) => {
-    const handlers = await licenseSetup();
+    const handlers = await licenseSetup(c.req.raw);
     if (!handlers) return unavailable(c);
     let identity: (BearerIdentity & { hosted?: HostedPrincipal }) | undefined;
     let input: StartInput | undefined;
@@ -496,7 +502,7 @@ export function registerKeRoutes(
   });
 
   app.post('/api/v1/ke/instances/:id/heartbeat', async (c: any) => {
-    const handlers = await licenseSetup();
+    const handlers = await licenseSetup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const identity = await instanceIdentity(handlers, c.req.raw);
@@ -530,12 +536,12 @@ export function registerKeRoutes(
       now: authRuntime.now,
     });
   };
-  const notifyHosted = async (agentIds: string[]): Promise<void> => {
+  const notifyHosted = async (request: Request, agentIds: string[]): Promise<void> => {
     if (agentIds.length === 0 || !env.AGENT_HUB) return;
     try {
       await notifyAgents(env.AGENT_HUB, agentIds);
     } catch (error) {
-      console.log(JSON.stringify({ event: 'hosted.notify_failed', error: String(error) }));
+      logRequestError('lastroweb.hosted_notify_failed', error, request, { agent_count: agentIds.length });
     }
   };
   const DEATH_RATE = { scope: 'ke_death_report', limit: 10, windowMs: 60 * 1000 } as const;
@@ -550,7 +556,7 @@ export function registerKeRoutes(
 
   // 托管 core 上报（实例身份）；脱机版不上传。
   app.post('/api/v1/ke/instances/:id/death-reports', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     const death = handlers ? deathServiceFor(handlers) : null;
     if (!handlers || !death) return unavailable(c);
     try {
@@ -568,7 +574,7 @@ export function registerKeRoutes(
 
   // 托管页（会话 cookie）：列表、详情、一键应用/撤销。
   app.get('/api/v1/ke/hosted/:id/death-reports', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     const death = handlers ? deathServiceFor(handlers) : null;
     if (!handlers || !death) return unavailable(c);
     try {
@@ -580,7 +586,7 @@ export function registerKeRoutes(
   });
 
   app.get('/api/v1/ke/hosted/:id/death-reports/:reportKey', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     const death = handlers ? deathServiceFor(handlers) : null;
     if (!handlers || !death) return unavailable(c);
     try {
@@ -592,7 +598,7 @@ export function registerKeRoutes(
   });
 
   app.post('/api/v1/ke/hosted/:id/death-reports/:reportKey/fixes/:fixId', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     const death = handlers ? deathServiceFor(handlers) : null;
     if (!handlers || !death) return unavailable(c);
     try {
@@ -604,7 +610,7 @@ export function registerKeRoutes(
       const fixId = c.req.param('fixId');
       if (!/^f\d$/u.test(fixId)) throw new KeFailure('KE_BAD_REQUEST', 400, '请求字段无效');
       const result = await death.applyFix(identity.userId, parseHostedId(c.req.param('id')), parseReportKey(c.req.param('reportKey')), fixId, body.action);
-      await notifyHosted(result.notify);
+      await notifyHosted(c.req.raw, result.notify);
       return c.json({ fixesState: result.fixesState }, 200, { 'cache-control': 'no-store' });
     } catch (error) {
       return routeFailure(c, error);
@@ -613,7 +619,7 @@ export function registerKeRoutes(
 
   // 脱机 App（用户设备 token，不接受托管 token）：对角色当前配置应用补丁。
   app.post('/api/v1/ke/profiles/active/patch', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     const death = handlers ? deathServiceFor(handlers) : null;
     if (!handlers || !death) return unavailable(c);
     try {
@@ -628,7 +634,7 @@ export function registerKeRoutes(
   });
 
   app.post('/api/v1/ke/instances/:id/stop', async (c: any) => {
-    const handlers = await licenseSetup();
+    const handlers = await licenseSetup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const identity = await instanceIdentity(handlers, c.req.raw);
@@ -641,7 +647,7 @@ export function registerKeRoutes(
 
   // —— KE 自身：账号信息与退出登录（Bearer）——
   app.get('/api/v1/ke/me', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const identity = await bearerIdentity(handlers, c.req.raw);
@@ -654,7 +660,7 @@ export function registerKeRoutes(
   });
 
   app.post('/api/v1/ke/token/revoke', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const identity = await bearerIdentity(handlers, c.req.raw);
@@ -667,7 +673,7 @@ export function registerKeRoutes(
 
   // —— 设备授权（KE 登录 LTSD）：匿名发起 + 匿名轮询；用户在网页（cookie）核对验证码并决定 ——
   app.post('/api/v1/ke/device/code', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const body = await readKeJson(c.req.raw, GENERAL_JSON_LIMIT);
@@ -680,7 +686,7 @@ export function registerKeRoutes(
   });
 
   app.post('/api/v1/ke/device/token', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const body = await readKeJson(c.req.raw, GENERAL_JSON_LIMIT);
@@ -693,7 +699,7 @@ export function registerKeRoutes(
   });
 
   app.get('/api/v1/ke/device/lookup', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const identity = await createSessionService(handlers.authRepository, handlers.authConfig, authRuntime).authenticate(c.req.raw);
@@ -706,7 +712,7 @@ export function registerKeRoutes(
   });
 
   app.post('/api/v1/ke/device/decision', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       assertTrustedWriteOrigin(c.req.raw, handlers.authConfig);
@@ -726,7 +732,7 @@ export function registerKeRoutes(
 
   // —— 已授权设备管理（网页，cookie）——
   app.get('/api/v1/ke/tokens', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const identity = await createSessionService(handlers.authRepository, handlers.authConfig, authRuntime).authenticate(c.req.raw);
@@ -738,7 +744,7 @@ export function registerKeRoutes(
   });
 
   app.delete('/api/v1/ke/tokens/:id', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       assertTrustedWriteOrigin(c.req.raw, handlers.authConfig);
@@ -751,7 +757,7 @@ export function registerKeRoutes(
   });
 
   app.get('/api/v1/ke/characters', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const identity = await createSessionService(handlers.authRepository, handlers.authConfig, authRuntime).authenticate(c.req.raw);
@@ -763,7 +769,7 @@ export function registerKeRoutes(
   });
 
   app.get('/api/v1/ke/character-transfer-requests', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers || !transfers) return unavailable(c);
     try {
       const identity = await createSessionService(handlers.authRepository, handlers.authConfig, authRuntime).authenticate(c.req.raw);
@@ -774,7 +780,7 @@ export function registerKeRoutes(
   });
 
   app.post('/api/v1/ke/character-transfer-requests/:id/decision', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers || !transfers) return unavailable(c);
     try {
       assertTrustedWriteOrigin(c.req.raw, handlers.authConfig);
@@ -789,7 +795,7 @@ export function registerKeRoutes(
   });
 
   app.get('/api/v1/ke/profiles', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const identity = await createSessionService(handlers.authRepository, handlers.authConfig, authRuntime).authenticate(c.req.raw);
@@ -802,7 +808,7 @@ export function registerKeRoutes(
   });
 
   app.get('/api/v1/ke/profiles/active', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const identity = await instanceIdentity(handlers, c.req.raw);
@@ -823,7 +829,7 @@ export function registerKeRoutes(
   });
 
   app.get('/api/v1/ke/profiles/:id', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const identity = await createSessionService(handlers.authRepository, handlers.authConfig, authRuntime).authenticate(c.req.raw);
@@ -835,7 +841,7 @@ export function registerKeRoutes(
   });
 
   app.post('/api/v1/ke/profiles', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const body = await readKeJson(c.req.raw, env.MAX_BODY_BYTES);
@@ -852,7 +858,7 @@ export function registerKeRoutes(
   });
 
   app.put('/api/v1/ke/profiles/:id', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       const body = await readKeJson(c.req.raw, env.MAX_BODY_BYTES);
@@ -868,7 +874,7 @@ export function registerKeRoutes(
   });
 
   app.post('/api/v1/ke/profiles/:id/activate', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       assertTrustedWriteOrigin(c.req.raw, handlers.authConfig);
@@ -881,7 +887,7 @@ export function registerKeRoutes(
   });
 
   app.delete('/api/v1/ke/profiles/:id', async (c: any) => {
-    const handlers = setup();
+    const handlers = setup(c.req.raw);
     if (!handlers) return unavailable(c);
     try {
       assertTrustedWriteOrigin(c.req.raw, handlers.authConfig);

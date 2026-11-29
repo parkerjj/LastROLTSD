@@ -61,7 +61,7 @@ export function registerOptionsRoute(app: Hono<any>, repo: MarketRepository): vo
       }), 'options', etag);
     } catch (error) {
       const status = statusForError(error);
-      if (status === 400) return jsonError('bad_request', error instanceof Error ? error.message : 'Invalid option version', status, requestId(c.req.raw));
+      if (status === 400) return jsonError('bad_request', '词条筛选项版本已失效。请刷新页面重新加载。', status, requestId(c.req.raw));
       throw error;
     }
   });

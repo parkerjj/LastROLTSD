@@ -1,8 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MarketApi } from '../src/api';
+import { ApiError, MarketApi } from '../src/api';
 import { profileHallApi } from '../src/profile-hall-api';
 
 describe('market API', () => {
+  it('keeps a gateway failure status and request reference when there is no JSON body', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html>Bad Gateway</html>', {
+      status: 502, headers: { 'x-request-id': 'req-market-gateway' },
+    })));
+
+    const request = new MarketApi().getStatus();
+    await expect(request).rejects.toBeInstanceOf(ApiError);
+    await expect(request).rejects.toMatchObject({ status: 502, requestId: 'req-market-gateway' });
+  });
+
+  it('rejects malformed success responses with a recognizable API error', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html>Temporarily unavailable</html>')));
+
+    await expect(new MarketApi().getStatus()).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+  });
+
   it('loads the options endpoint and maps its Chinese metadata', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ version: 'options-lastro-71.0', options: [{ type: 12, handle: 'VAR_SPACCELERATION', label_zh: 'SP恢复速度增加数值%', description_template: 'SP恢复速度增加{value}%', value_kind: 'integer', value_policy: 'flag', selectable: false, unit: '', scale: 1, allowed_operators: ['gte'], param_policy: { mode: 'ignored', filterable: false }, repeat_policy: 'same', display_template: 'SP恢复速度增加{value}%', search_tokens: [] }] }), { status: 200, headers: { etag: '"options"' } }));
     vi.stubGlobal('fetch', fetchMock);
@@ -30,7 +46,7 @@ describe('market API', () => {
   });
 
   it('sorts search parameter keys into a stable URL regardless of property insertion order', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: [], nextCursor: null }), { status: 200 }));
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => Response.json({ items: [], nextCursor: null }));
     vi.stubGlobal('fetch', fetchMock);
     const api = new MarketApi();
     await api.search({ q: '波利', limit: 20, sort: 'price_asc' });
@@ -59,7 +75,7 @@ describe('market API', () => {
   });
 
   it('serializes a full job family while retaining the singular job_id query', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: [], total: 0, page: 1, page_size: 20 }), { status: 200 }));
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => Response.json({ items: [], total: 0, page: 1, page_size: 20 }));
     vi.stubGlobal('fetch', fetchMock);
     await profileHallApi.list({ sort: 'newest', page: 1, job_ids: [1, 7, 13, 168, 4252] });
     await profileHallApi.list({ sort: 'newest', page: 1, job_id: 9 });

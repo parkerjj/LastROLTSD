@@ -1,6 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { registerAssetRoute } from '../src/routes/assets';
+import { createApp } from '../src/index';
+
+it('keeps upstream image failures out of Worker error logs', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 503 }));
+  try {
+    const response = await createApp({} as never).request('/api/v1/assets/items/small/1041.gif');
+    expect(response.status).toBe(502);
+    expect(errors).not.toHaveBeenCalled();
+  } finally {
+    upstream.mockRestore();
+    errors.mockRestore();
+  }
+});
 
 describe('RMS item asset proxy', () => {
   it('fetches a fixed RMS asset URL and returns a cacheable image', async () => {

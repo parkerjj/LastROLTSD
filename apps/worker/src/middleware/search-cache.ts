@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import type { AppEnv } from '../env';
 import { DEFAULT_CURSOR_SECRET, SEARCH_INDEX_VERSION } from '../domain/search';
 import { OPTION_DEFINITIONS_VERSION } from '../domain/option-definitions';
+import { logRequestError } from './errors';
 
 const TTL_MS = 30_000;
 const STORED_AT = 'x-lastro-search-stored-at';
@@ -54,14 +55,16 @@ export async function withSearchCache(request: Request, url: URL, env: AppEnv, l
       }
       await cached.body?.cancel();
     }
-  } catch { /* Cache availability must not determine search availability. */ }
+  } catch (error) {
+    logRequestError('lastroweb.search_cache_read_failed', error, request);
+  }
 
   const response = await load();
   if (response.status === 200 && !response.headers.has('set-cookie')) {
     const stored = response.clone();
     stored.headers.delete('x-request-id');
     stored.headers.set(STORED_AT, String(Date.now()));
-    const write = cache.put(key, stored).catch(() => undefined);
+    const write = cache.put(key, stored).catch((error: unknown) => logRequestError('lastroweb.search_cache_write_failed', error, request));
     if (context) context.waitUntil(write);
     else await write;
   }

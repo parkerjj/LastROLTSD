@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import type { AppEnv } from '../env';
+import { logRequestError } from '../middleware/errors';
 
 /**
  * KoreEngine 脱机版下载路由。
@@ -194,7 +195,8 @@ export function registerKeDownloadRoutes(app: Hono<any>, env: AppEnv): void {
     let manifest: KeDownloadManifest;
     try {
       manifest = await loadManifest(env);
-    } catch {
+    } catch (error) {
+      logRequestError('lastroweb.ke_release_manifest_error', error, c.req.raw, { status: 502 });
       return new Response(JSON.stringify({ error: 'release manifest unavailable' }), {
         status: 502,
         headers: { 'cache-control': 'no-store', 'content-type': 'application/json; charset=UTF-8' },
@@ -216,7 +218,8 @@ export function registerKeDownloadRoutes(app: Hono<any>, env: AppEnv): void {
     let manifest: KeDownloadManifest;
     try {
       manifest = await loadManifest(env);
-    } catch {
+    } catch (error) {
+      logRequestError('lastroweb.ke_release_manifest_error', error, c.req.raw, { fallback: 'download_page' });
       return pageRedirect(c, 'error', platform);
     }
     const entry = manifest.platforms[platform];

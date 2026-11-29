@@ -48,8 +48,8 @@ interface StripeInvoicePreview {
 }
 
 export class PromotionCodeError extends Error {
-  constructor() {
-    super('优惠码无效或不适用于此订单');
+  constructor(public readonly reason: 'invalid' | 'first_order_only' = 'invalid', options?: ErrorOptions) {
+    super(reason === 'first_order_only' ? '优惠码仅限首单' : '优惠码无效或不适用于此订单', options);
     this.name = 'PromotionCodeError';
   }
 }
@@ -156,8 +156,14 @@ export async function previewPromotion(
       discounts: [{ promotion_code: promotion.id }],
     });
   } catch (error) {
-    if (error instanceof StripeRequestError && error.status === 400 && error.providerCode && /(?:coupon|promotion|discount)/iu.test(error.providerCode)) {
-      throw new PromotionCodeError();
+    if (error instanceof StripeRequestError && error.status === 400) {
+      // Stripe can report eligibility failures with only a message and no error code.
+      if (error.details.reason === 'first_order_only') {
+        throw new PromotionCodeError('first_order_only', { cause: error });
+      }
+      if (error.providerCode && /(?:coupon|promotion|discount)/iu.test(error.providerCode)) {
+        throw new PromotionCodeError('invalid', { cause: error });
+      }
     }
     throw error;
   }

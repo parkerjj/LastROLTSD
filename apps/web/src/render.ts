@@ -14,6 +14,7 @@ import {
 } from "./catalog";
 import type { ItemAutocomplete, ItemDescription } from "./types";
 import { mapDetails, mapMarkerPosition } from "./maps";
+import { userErrorMessage } from "./request-error";
 
 export const escape = (value: unknown): string =>
   String(value ?? "").replace(
@@ -36,14 +37,6 @@ type RenderState = Pick<
   catalogDescriptions?: ReadonlyMap<number, string>;
   scopes?: SearchScopes;
 };
-
-export function friendlyError(
-  value: unknown,
-  fallback = "本地接口暂不可用，请确认服务已启动。",
-): string {
-  const message = String(value ?? "").trim();
-  return /[\u3400-\u9fff]/u.test(message) ? message : fallback;
-}
 
 export function cleanItemDescription(raw: string): string {
   const lines = String(raw ?? "")
@@ -141,10 +134,7 @@ export function renderSearchResults(
     container.innerHTML = statePanelMarkup(
       "error",
       "市场查询失败，请稍后再试",
-      friendlyError(
-        state.error,
-        "市场查询接口暂不可用，请确认本地服务已启动。",
-      ),
+      state.error,
       "重新加载",
     );
     return;
@@ -782,9 +772,7 @@ export function renderHistoryError(
   message: unknown,
   item?: HistoryItemBrief,
 ): void {
-  // 服务端返回的中文错误作为补充明细展示；非中文（网络层错误等）则只展示通用说明。
-  const detail = friendlyError(message, "");
-  const hasCustomDetail = detail !== "" && detail !== "暂无可供查询的价格历史。";
+  const detail = userErrorMessage(message, "");
   const itemName = item?.itemName?.trim() || "未知物品";
   const icon = proxyRmsAsset(
     item?.itemIcon ||
@@ -802,11 +790,11 @@ export function renderHistoryError(
   </div>
   <div class="history-state" role="alert">
     <span class="history-state-medal" aria-hidden="true"><i class="ph ph-chart-line-down"></i></span>
-    <h2>暂无可供查询的价格历史</h2>
-    <p>「${escape(itemName)}」近期还没有采集到摆摊或成交记录。价格历史来自全服商人摆摊采集，新上架或冷门物品可能暂未收录；网络波动或服务重启时也会出现此提示。</p>
+    <h2>价格历史暂时无法加载</h2>
+    <p>暂时无法查询「${escape(itemName)}」的价格历史，请稍后重试。</p>
     <button type="button" class="history-state-retry" data-retry-history><i class="ph ph-arrows-clockwise" aria-hidden="true"></i>重新查询</button>
     <p class="history-state-hint"><i class="ph ph-info" aria-hidden="true"></i>点击重试不会关闭当前抽屉</p>
-    ${hasCustomDetail ? `<p class="history-state-detail">${escape(detail)}</p>` : ""}
+    ${detail ? `<p class="history-state-detail">${escape(detail)}</p>` : ""}
   </div>`;
   drawer.innerHTML = drawerFrame("close-history", "关闭价格历史", body);
   drawer.hidden = false;

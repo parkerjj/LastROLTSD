@@ -1,6 +1,5 @@
 import type { Hono } from 'hono';
-import { requestId } from '../middleware/errors';
-import { logError } from '../observability';
+import { markExpectedUpstreamFailure } from '../middleware/errors';
 
 const UPSTREAM_URL = 'https://game.lastro.cn/?r=pc/index&nid=5';
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
@@ -54,16 +53,21 @@ async function fetchCsrfPair(): Promise<{ token: string; cookie: string } | null
       redirect: 'manual',
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       cf: { cacheTtl: 0 },
-    });
+    }).catch(() => null);
+    if (response === null) return null;
     collectSetCookies(response.headers, jar);
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
       if (!location) return null;
-      url = new URL(location, url).toString();
+      try {
+        url = new URL(location, url).toString();
+      } catch {
+        return null;
+      }
       continue;
     }
     if (!response.ok) return null;
-    const html = await response.text();
+    const html = await response.text().catch(() => '');
     const token = extractFormToken(html) ?? extractMetaToken(html);
     const csrfCookie = jar.get('_csrf');
     if (!token || !csrfCookie) return null;
@@ -85,17 +89,8 @@ export function registerMakingCookieRoute(app: Hono<any>): void {
     },
   }));
   app.get('/making-cookie', async (c) => {
-    const id = requestId(c.req.raw);
-    try {
-      const pair = await fetchCsrfPair();
-      if (!pair) {
-        logError('lastroweb.making_cookie_pair_missing', new Error('csrf token/cookie not found in upstream response'), { request_id: id });
-        return new Response(null, { status: 502, headers: NO_STORE_HEADERS });
-      }
-      return c.json({ csrf: pair.token, cookie: pair.cookie }, 200, { 'cache-control': CACHE_CONTROL, ...CORS_HEADERS });
-    } catch (error) {
-      logError('lastroweb.making_cookie_error', error, { request_id: id });
-      return new Response(null, { status: 502, headers: NO_STORE_HEADERS });
-    }
+    const pair = await fetchCsrfPair();
+    if (!pair) return markExpectedUpstreamFailure(new Response(null, { status: 502, headers: NO_STORE_HEADERS }));
+    return c.json({ csrf: pair.token, cookie: pair.cookie }, 200, { 'cache-control': CACHE_CONTROL, ...CORS_HEADERS });
   });
 }

@@ -1,4 +1,5 @@
 // 管理后台：托管死亡统计（按 地图 × 怪物 × 致命技能 汇总，只含托管版上传的记录，不显示角色名）。
+import { userErrorMessage } from "./request-error";
 
 export interface DeathStatsRow {
   map: string;
@@ -61,7 +62,7 @@ export function mountDeathStats(root: HTMLElement, deps: DeathStatsDeps): () => 
       const data = await deps.get(`/api/v1/admin/ke/death-stats?days=${days}`);
       if (mine === sequence) render(data);
     } catch (error) {
-      if (mine === sequence) body.innerHTML = `<p class="adm-hint" role="alert">${esc(error instanceof Error ? error.message : "读取失败")}</p>`;
+      if (mine === sequence) body.innerHTML = `<p class="adm-hint" role="alert">${esc(userErrorMessage(error, "死亡统计暂时无法读取，请稍后重试。"))}</p>`;
     }
   };
 

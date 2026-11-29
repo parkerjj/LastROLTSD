@@ -34,6 +34,9 @@ export function createCatalogLoader(
       const payload = await response.json() as ItemAutocompletePage;
       if (!payload || !Array.isArray(payload.items)) throw new Error('catalog invalid');
       return payload;
+    }).catch((error: unknown) => {
+      pending = undefined;
+      throw error;
     });
     return pending;
   };
@@ -93,6 +96,9 @@ export function createCategoryTreeLoader(
       const payload = await response.json() as ItemCategoryTree;
       if (!payload || !Array.isArray(payload.taxonomy)) throw new Error('category tree invalid');
       return payload;
+    }).catch((error: unknown) => {
+      pending = undefined;
+      throw error;
     });
     return pending;
   };

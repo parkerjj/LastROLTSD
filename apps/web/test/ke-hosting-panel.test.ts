@@ -1,5 +1,6 @@
 import { JSDOM } from "jsdom";
 import type { DeathApi, DeathReport } from "../src/ke-death-report";
+import { AuthApiError } from "../src/auth/api";
 import { describe, expect, it, vi } from "vitest";
 import {
   mountHostingPanel,
@@ -208,7 +209,7 @@ describe("KE 监控台：离线挂机面板", () => {
   it("没有资格时点启动被拒绝，提示后面带上开通入口", async () => {
     const stopped = item({ id: "i-3", desired: "stopped", phase: "stopped", stop_reason: null, status: null, status_at: null });
     const { dom, root, api, restore } = setup({ eligibility: NO_HOSTING, items: [stopped] });
-    (api.start as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("账号没有离线挂机资格"));
+    (api.start as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new AuthApiError(403, "KE_HOSTING_ENTITLEMENT_REQUIRED", "账号没有离线挂机资格"));
     await flush();
     click(dom, '[data-kc-start="i-3"]');
     await flush();
@@ -310,7 +311,7 @@ describe("KE 监控台：离线挂机面板", () => {
 
   it("操作失败时显示服务端给出的中文原因", async () => {
     const { dom, root, api, restore } = setup();
-    vi.mocked(api.stop).mockRejectedValueOnce(new Error("请先停止托管实例"));
+    vi.mocked(api.stop).mockRejectedValueOnce(new AuthApiError(409, "KE_HOSTED_NOT_STOPPED", "请先停止托管实例"));
     await flush();
     click(dom, '[data-kc-stop="i-1"]');
     await flush();
@@ -424,7 +425,7 @@ describe("KE 监控台：离线挂机面板", () => {
 
     it("配置已变化（409）时提示重新查看建议，且按钮仍可用", async () => {
       const harness = setup();
-      harness.api.deaths = deaths({ fix: vi.fn(async () => { throw new Error("配置已变化，请重新查看建议"); }) });
+      harness.api.deaths = deaths({ fix: vi.fn(async () => { throw new AuthApiError(409, "KE_CONFIG_CHANGED", "配置已变化，请重新查看建议"); }) });
       harness.emit({ status: "active", user: { id: "44" }, expiresAt: 0, mailAvailability: null } as never);
       await flush(); await flush(); await flush();
       click(harness.dom, "[data-kc-deaths]");

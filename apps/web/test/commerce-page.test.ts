@@ -495,6 +495,38 @@ describe('commerce purchase page', () => {
     expect(api.navigateToCheckout).toHaveBeenCalledWith('https://checkout.stripe.com/c/pay/cs_test');
   });
 
+  it('shows how to copy the promotion manually when the clipboard is unavailable', async () => {
+    const { root } = mount();
+    const copy = root.querySelector<HTMLButtonElement>('[data-action="copy-promo"]')!;
+
+    copy.click();
+    await settle();
+
+    expect(copy.textContent).toBe('请手动复制');
+  });
+
+  it('lets a buyer remove an ineligible first-order coupon and review a new quote', async () => {
+    const { root, api } = mount();
+    const { AuthApiError } = await import('../src/auth/api');
+    vi.mocked(api.createOrder).mockRejectedValueOnce(new AuthApiError(
+      400, 'COMMERCE_PROMOTION_FIRST_ORDER_ONLY', 'Stripe checkout rejected the coupon', 'req-first-order',
+    ));
+    click(root, '[data-action="fill-promo"]');
+    click(root, '[data-action="review"]');
+    await settle();
+    click(root, '[data-action="pay"]');
+    await settle();
+
+    expect(root.querySelector('.commerce-error')?.textContent).toContain('此优惠码仅限首次购买');
+    expect(root.textContent).not.toContain('Stripe checkout');
+    expect(root.querySelector('[data-action="remove-promo"]')).not.toBeNull();
+    click(root, '[data-action="remove-promo"]');
+    click(root, '[data-action="review"]');
+    await settle();
+
+    expect(api.quoteCommerceSelection).toHaveBeenLastCalledWith([{ type: 'slot_add', quantity: 1, termDays: 30 }], undefined);
+  });
+
   it('loads purchase history on demand and opens immutable order details', async () => {
     const { root, api } = mount({ historyPage: {
       items: [{

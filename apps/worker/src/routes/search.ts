@@ -2,12 +2,23 @@ import type { Hono } from 'hono';
 import { parseSearchParams, SearchValidationError, SEARCH_INDEX_VERSION } from '../domain/search';
 import type { MarketRepository } from '../db/repository';
 import { withQueryCacheHeaders } from '../middleware/cache';
+import { jsonError, requestId } from '../middleware/errors';
 
 // Optional legacy resolver. Production resolves item names inside MySQL.
 export type CatalogItemResolver = (query: string) => Promise<number[]>;
 
 export function registerSearchRoute(app: Hono<any>, repo: MarketRepository, cursorSecret?: string, resolveItemIds?: CatalogItemResolver): void {
   app.get('/api/v1/market/search', (c) => searchResponse(c.req.raw, repo, cursorSecret, true, resolveItemIds));
+}
+
+function searchValidationMessage(reason: string): string {
+  if (reason.startsWith('Invalid cursor')) return '这页搜索结果已失效。请重新搜索，再往后翻页。';
+  if (reason === 'q is too long') return '搜索词最多 80 个字符。请缩短关键词后重新搜索。';
+  if (/price/u.test(reason)) return '价格筛选不符合要求。请输入有效数字，并确认最低价不高于最高价。';
+  if (/option/u.test(reason)) return '所选词条、比较方式或数值无效。请检查词条筛选项后重新搜索。';
+  if (/sort/u.test(reason)) return '所选排序方式已不可用。请重新选择排序方式。';
+  if (/q_scope|shop_type|item_id|include_stale/u.test(reason)) return '所选搜索范围或筛选条件已不可用。请重新选择筛选项后搜索。';
+  return '搜索条件无法使用。请检查筛选项，或清空筛选后重新搜索。';
 }
 
 export async function searchResponse(request: Request, repo: MarketRepository, cursorSecret?: string, verifyCursor = true, resolveItemIds?: CatalogItemResolver): Promise<Response> {
@@ -27,6 +38,8 @@ export async function searchResponse(request: Request, repo: MarketRepository, c
     }
     const page = await repo.searchListings(filters);
     return withQueryCacheHeaders(Response.json(page), 'search');
+  } catch (error) {
+    if (!(error instanceof SearchValidationError) || error.message === 'Invalid cursor secret') throw error;
+    return jsonError('bad_request', searchValidationMessage(error.message), 400, requestId(request));
   }
-  catch (error) { if (error instanceof SearchValidationError) return Response.json({ error: { code: 'bad_request', message: error.message, request_id: request.headers.get('cf-ray') ?? crypto.randomUUID() } }, { status: 400 }); throw error; }
 }

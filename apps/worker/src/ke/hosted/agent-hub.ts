@@ -94,7 +94,8 @@ export async function notifyAgents(namespace: DurableObjectNamespaceLike | undef
   if (!namespace) return;
   await Promise.all(agentIds.map(async (agentId) => {
     const stub = namespace.get(namespace.idFromName(agentId));
-    await stub.fetch('https://agent-hub/notify', { method: 'POST' });
+    const response = await stub.fetch('https://agent-hub/notify', { method: 'POST' });
+    if (!response.ok) throw new Error(`Agent notification returned HTTP ${response.status}`);
   }));
 }
 

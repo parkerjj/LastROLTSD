@@ -1,6 +1,7 @@
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountAdminTransfer, transferSectionMarkup } from "../src/admin-transfer";
+import { AuthApiError } from "../src/auth/api";
 
 const EVIL = '<img src=x onerror="window.__adm_xss = 1">';
 const wait = (ms = 20) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -189,7 +190,7 @@ describe("admin transfer section", () => {
   });
 
   it("shows the api message when confirming fails", async () => {
-    const m = mount(routes(preview()), new Error("角色不存在或已不属于源账号，请重新查询"));
+    const m = mount(routes(preview()), new AuthApiError(404, "ADMIN_CHARACTER_NOT_FOUND", "角色不存在或已不属于源账号，请重新查询"));
     await analyze(m);
     m.q<HTMLInputElement>("#adm-tr-note").value = "ok";
     m.q<HTMLButtonElement>("#adm-tr-confirm").click();

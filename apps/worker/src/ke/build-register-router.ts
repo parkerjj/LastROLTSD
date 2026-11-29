@@ -3,7 +3,7 @@ import type { AppEnv } from '../env';
 import type { MysqlDatabase } from '../db/mysql-client';
 import { readAuthJson } from '../auth/body';
 import { AuthFailure } from '../auth/types';
-import { jsonError } from '../middleware/errors';
+import { jsonError, logRequestError, requestId } from '../middleware/errors';
 import { KeFailure } from './types';
 import { validateBuildRegistration, verifyGithubBuildPublisher } from './build-publisher';
 import { createBuildRegistry } from './build-registry';
@@ -32,10 +32,14 @@ export function registerKeBuildRoutes(app: Hono<{ Bindings: AppEnv; Variables: {
       const result = await createBuildRegistry(database).register(input, publisher, Date.now());
       return c.json(result, 200);
     } catch (error) {
-      if (error instanceof AuthFailure) return jsonError('KE_BAD_REQUEST', error.publicMessage, error.status, c.get('requestId'));
-      if (error instanceof KeFailure) return jsonError(error.code, error.publicMessage, error.status, c.get('requestId'));
-      // 不记录请求体、Bearer 或底层SQL；客户端只得到稳定错误码。
-      return jsonError('KE_UNAVAILABLE', '构建登记服务暂不可用', 503, c.get('requestId'));
+      const status = error instanceof KeFailure || error instanceof AuthFailure ? error.status : 503;
+      const code = error instanceof KeFailure ? error.code : error instanceof AuthFailure ? 'KE_BAD_REQUEST' : 'KE_UNAVAILABLE';
+      const id = c.get('requestId') ?? requestId(c.req.raw);
+      if (status >= 500) logRequestError('lastroweb.ke_build_registration_error', error, c.req.raw, { code, status });
+      const message = error instanceof KeFailure && error.code !== 'KE_UNAVAILABLE' || error instanceof AuthFailure
+        ? error.publicMessage
+        : '构建登记服务暂不可用，请稍后重试';
+      return jsonError(code, message, status, id, status === 503 ? { retryable: true } : {});
     }
   });
 }

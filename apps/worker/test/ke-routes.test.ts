@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { Hono } from 'hono';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { MysqlDatabase } from '../src/db/mysql-client';
 import type { AppEnv } from '../src/env';
 import { parseProfileInput, registerKeRoutes } from '../src/ke/router';
@@ -83,6 +83,28 @@ describe('ke routes: profile 输入解析的 all 兜底', () => {
 });
 
 describe('ke routes: license 配置与 Profile 路由解耦', () => {
+  it('logs a build enforcement lookup failure and keeps the request fail-closed', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const app = new Hono();
+      registerKeRoutes(app, bindings(true), {
+        async first() { throw new TypeError('enforcement query failed'); },
+      } as unknown as MysqlDatabase);
+      const response = await app.request('/api/v1/ke/instances/bind', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'cf-ray': 'ke-enforcement' }, body: '{}',
+      });
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { code: 'KE_UNAVAILABLE', request_id: 'ke-enforcement', retryable: true },
+      });
+      expect(errors.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
+        expect.objectContaining({ metric: 'lastroweb.ke_error', request_id: 'ke-enforcement', error_class: 'TypeError' }),
+      );
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it('未配置 KE 密钥时，Profile/角色路由仍可用（走到会话鉴权），授权端点返回 503', async () => {
     const app = appFor(false);
     expect(await call(app, 'GET', '/api/v1/ke/profiles?aid=1&cid=2&nid=3')).toEqual({ status: 401, code: 'KE_AUTH_UNAUTHENTICATED' });

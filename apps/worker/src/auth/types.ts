@@ -104,8 +104,9 @@ export class AuthFailure extends Error {
     public readonly code: string,
     public readonly status: AuthFailureStatus,
     public readonly publicMessage: string,
+    options?: ErrorOptions,
   ) {
-    super(publicMessage);
+    super(publicMessage, options);
     this.name = 'AuthFailure';
   }
 }

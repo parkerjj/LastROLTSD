@@ -1,6 +1,5 @@
 import type { Hono } from 'hono';
-import { requestId } from '../middleware/errors';
-import { logError } from '../observability';
+import { markExpectedUpstreamFailure, requestId } from '../middleware/errors';
 
 // Server-side presence proxy for *. Browsers cannot carry the
 // Yii2 `_csrf` cookie for game.lastro.cn, so the Worker fetches the login page,
@@ -82,7 +81,7 @@ interface CsrfSession {
 
 // The cookie jar lives only for this call: page response cookies and the hidden
 // `_csrf` input always come from the same page fetch, keeping the pair matched.
-async function fetchCsrfSession(nid: PresenceNid): Promise<CsrfSession | null> {
+async function fetchCsrfSession(nid: PresenceNid): Promise<CsrfSession | 'timeout' | null> {
   const jar = new Map<string, string>();
   const userAgent = pick(USER_AGENTS);
   let url = `${UPSTREAM_ORIGIN}/?r=pc/index&nid=${nid}`;
@@ -99,16 +98,27 @@ async function fetchCsrfSession(nid: PresenceNid): Promise<CsrfSession | null> {
       redirect: 'manual',
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       cf: { cacheTtl: 0 },
-    });
+    }).catch((error: unknown) => isTimeout(error) ? 'timeout' as const : null);
+    if (response === 'timeout' || response === null) return response;
     collectSetCookies(response.headers, jar);
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
       if (!location) return null;
-      url = new URL(location, url).toString();
+      try {
+        url = new URL(location, url).toString();
+      } catch {
+        return null;
+      }
       continue;
     }
     if (!response.ok) return null;
-    const token = extractCsrfToken(await response.text());
+    let html: string;
+    try {
+      html = await response.text();
+    } catch (error) {
+      return isTimeout(error) ? 'timeout' : null;
+    }
+    const token = extractCsrfToken(html);
     if (!token) return null;
     return { token, cookieHeader: [...jar].map(([name, value]) => `${name}=${value}`).join('; ') };
   }
@@ -164,18 +174,9 @@ export function registerPresenceRoute(app: Hono<any>): void {
       return fail('invalid_request', 400, id);
     }
 
-    // Never log userid/user_pass/csrf/cookie — error context carries ids only.
-    let session: CsrfSession | null;
-    try {
-      session = await fetchCsrfSession(nid);
-    } catch (error) {
-      logError('lastroweb.presence_csrf_error', error, { request_id: id, nid, action });
-      return fail(isTimeout(error) ? 'upstream_timeout' : 'csrf_fetch_failed', isTimeout(error) ? 504 : 502, id);
-    }
-    if (!session) {
-      logError('lastroweb.presence_csrf_missing', new Error('csrf token not found in upstream page'), { request_id: id, nid, action });
-      return fail('csrf_fetch_failed', 502, id);
-    }
+    const session = await fetchCsrfSession(nid);
+    if (session === 'timeout') return markExpectedUpstreamFailure(fail('upstream_timeout', 504, id));
+    if (!session) return markExpectedUpstreamFailure(fail('csrf_fetch_failed', 502, id));
 
     const formName = FORM_NAMES[nid];
     const form = new URLSearchParams();
@@ -183,36 +184,30 @@ export function registerPresenceRoute(app: Hono<any>): void {
     form.set(`${formName}[userid]`, userid);
     form.set(`${formName}[user_pass]`, userPass);
 
-    let upstream: Response;
-    try {
-      upstream = await fetch(`${UPSTREAM_ORIGIN}/?r=mg/${action}&nid=${nid}`, {
-        method: 'POST',
-        headers: {
-          accept: 'application/json, text/javascript, */*; q=0.01',
-          'accept-language': pick(ACCEPT_LANGUAGES),
-          'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          cookie: session.cookieHeader,
-          origin: UPSTREAM_ORIGIN,
-          referer: UPSTREAM_REFERER,
-          'sec-ch-ua': pick(SEC_CH_UA),
-          'user-agent': pick(USER_AGENTS),
-          'x-requested-with': 'XMLHttpRequest',
-        },
-        body: form.toString(),
-        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-        cf: { cacheTtl: 0 },
-      });
-    } catch (error) {
-      logError('lastroweb.presence_upstream_error', error, { request_id: id, nid, action });
-      return fail(isTimeout(error) ? 'upstream_timeout' : 'upstream_request_failed', isTimeout(error) ? 504 : 502, id);
-    }
+    const upstream = await fetch(`${UPSTREAM_ORIGIN}/?r=mg/${action}&nid=${nid}`, {
+      method: 'POST',
+      headers: {
+        accept: 'application/json, text/javascript, */*; q=0.01',
+        'accept-language': pick(ACCEPT_LANGUAGES),
+        'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        cookie: session.cookieHeader,
+        origin: UPSTREAM_ORIGIN,
+        referer: UPSTREAM_REFERER,
+        'sec-ch-ua': pick(SEC_CH_UA),
+        'user-agent': pick(USER_AGENTS),
+        'x-requested-with': 'XMLHttpRequest',
+      },
+      body: form.toString(),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      cf: { cacheTtl: 0 },
+    }).catch((error: unknown) => isTimeout(error) ? 'timeout' as const : null);
 
+    if (upstream === 'timeout') return markExpectedUpstreamFailure(fail('upstream_timeout', 504, id));
+    if (!upstream) return markExpectedUpstreamFailure(fail('upstream_request_failed', 502, id));
+    await upstream.body?.cancel().catch(() => {});
     if (!upstream.ok) {
-      logError('lastroweb.presence_upstream_status', new Error(`upstream status ${upstream.status}`), { request_id: id, nid, action, upstream_status: upstream.status });
-      await upstream.body?.cancel();
-      return fail('upstream_request_failed', 502, id);
+      return markExpectedUpstreamFailure(fail('upstream_request_failed', 502, id));
     }
-    await upstream.body?.cancel();
     return new Response(JSON.stringify({ ok: true, action, nid }), { status: 200, headers: JSON_HEADERS });
   });
 }

@@ -1,3 +1,4 @@
+import { logError } from '../observability';
 import { openMailPayload, sealMailPayload } from './crypto';
 import { hasMailProvider, requireAuthConfig } from './config';
 import type { MailFinishResult, MailRepository } from './repository';
@@ -361,6 +362,23 @@ function retryResult(errorCode: string, attemptNumber: number, retryAfter: strin
   };
 }
 
+function logMailFailure(job: ClaimedMailJob, code: string, error: unknown, provider?: 'resend' | 'cloudflare', status?: number): void {
+  const diagnostic = provider === undefined ? error : new Error(code);
+  if (diagnostic instanceof Error && provider !== undefined && error instanceof Error) {
+    // A provider's message can include user data. Keep only the original stack frames.
+    diagnostic.name = error.name;
+    const prefix = error.message ? `${error.name}: ${error.message}\n` : `${error.name}\n`;
+    const frames = error.stack?.startsWith(prefix)
+      ? error.stack.slice(prefix.length).split('\n').filter((line) => /^\s+at /u.test(line)).slice(0, 8)
+      : [];
+    diagnostic.stack = [`${error.name}: ${code}`, ...frames].join('\n');
+  }
+  logError('lastroweb.auth_mail_delivery_failed', diagnostic, {
+    mail_id: job.id, purpose: job.purpose, attempt: job.attemptCount + 1, code,
+    ...(provider ? { provider } : {}), ...(status === undefined ? {} : { upstream_status: status }),
+  });
+}
+
 async function applyFinish(
   repository: MailRepository,
   job: ClaimedMailJob,
@@ -382,18 +400,17 @@ export function createMailDispatcher(repository: MailRepository, config: AuthCon
   ): Promise<'sent' | 'retry' | 'paused' | 'failed'> => {
     const attemptNumber = job.attemptCount + 1;
     let messageId: unknown;
-    let errorCode: string | null = null;
-    let timedOut = false;
+    let failure: { error: unknown } | undefined;
     try {
       ({ messageId } = await sendCloudflare(binding, email));
     } catch (error) {
-      errorCode = cloudflareErrorCode(error);
-      timedOut = error instanceof DOMException && error.name === 'TimeoutError';
+      failure = { error };
     }
 
     const observedAt = currentTime(runtime.now());
-    if (errorCode === null && !timedOut) {
+    if (!failure) {
       if (!validProviderMessageId(messageId)) {
+        logMailFailure(job, 'MAIL_PROVIDER_RESPONSE_UNKNOWN', new Error('Missing provider message ID'), 'cloudflare');
         const finished = await applyFinish(repository, job, retryResult('MAIL_PROVIDER_RESPONSE_UNKNOWN', attemptNumber, null, observedAt));
         return finished && attemptNumber >= MAIL_MAX_ATTEMPTS ? 'failed' : 'retry';
       }
@@ -401,12 +418,16 @@ export function createMailDispatcher(repository: MailRepository, config: AuthCon
       return finished ? 'sent' : 'retry';
     }
 
+    const { error } = failure;
+    const errorCode = cloudflareErrorCode(error);
+    const timedOut = error instanceof DOMException && error.name === 'TimeoutError';
     if (errorCode === 'E_DAILY_LIMIT_EXCEEDED') {
       await repository.recordProviderQuota(job.id, job.leaseId, 'daily', attempt, observedAt);
       return 'retry';
     }
     if (errorCode === 'E_ACCOUNT_SUSPENDED' || errorCode === 'E_SENDER_NOT_VERIFIED'
       || errorCode === 'E_SENDER_DOMAIN_NOT_AVAILABLE' || errorCode === 'E_RECIPIENT_NOT_ALLOWED') {
+      logMailFailure(job, 'MAIL_PROVIDER_AUTH', error, 'cloudflare');
       const finished = await applyFinish(repository, job, {
         status: 'paused', errorCode: 'MAIL_PROVIDER_AUTH', nextAttemptAt: job.expiresAt, observedAt,
       });
@@ -418,9 +439,11 @@ export function createMailDispatcher(repository: MailRepository, config: AuthCon
           : errorCode === null ? 'MAIL_NETWORK_ERROR'
             : null;
     if (retryCode) {
+      logMailFailure(job, retryCode, error, 'cloudflare');
       const finished = await applyFinish(repository, job, retryResult(retryCode, attemptNumber, null, observedAt));
       return finished && attemptNumber >= MAIL_MAX_ATTEMPTS ? 'failed' : 'retry';
     }
+    logMailFailure(job, 'MAIL_PROVIDER_REJECTED', error, 'cloudflare');
     const finished = await applyFinish(repository, job, { status: 'failed', errorCode: 'MAIL_PROVIDER_REJECTED', observedAt });
     return finished ? 'failed' : 'retry';
   };
@@ -434,12 +457,14 @@ export function createMailDispatcher(repository: MailRepository, config: AuthCon
       } catch (error) {
         const observedAt = currentTime(runtime.now());
         if (isMailKeyUnavailable(error)) {
+          logMailFailure(job, 'MAIL_PAYLOAD_KEY_UNAVAILABLE', error);
           const finished = await applyFinish(repository, job, {
             status: 'paused', errorCode: 'MAIL_PAYLOAD_KEY_UNAVAILABLE',
             nextAttemptAt: Math.min(job.expiresAt, observedAt + MAIL_PAUSE_RECHECK_MILLISECONDS), observedAt,
           });
           return finished ? 'paused' : 'retry';
         }
+        logMailFailure(job, 'MAIL_PAYLOAD_UNREADABLE', error);
         const finished = await applyFinish(repository, job, { status: 'failed', errorCode: 'MAIL_PAYLOAD_UNREADABLE', observedAt });
         return finished ? 'failed' : 'retry';
       }
@@ -447,6 +472,7 @@ export function createMailDispatcher(repository: MailRepository, config: AuthCon
       const decrypted = decryptPayload(plaintext);
       if (!decrypted) {
         const observedAt = currentTime(runtime.now());
+        logMailFailure(job, 'MAIL_PAYLOAD_UNREADABLE', new Error('Invalid decrypted mail payload'));
         const finished = await applyFinish(repository, job, { status: 'failed', errorCode: 'MAIL_PAYLOAD_UNREADABLE', observedAt });
         return finished ? 'failed' : 'retry';
       }
@@ -476,7 +502,8 @@ export function createMailDispatcher(repository: MailRepository, config: AuthCon
         let frozen: SealedMailPayload;
         try {
           frozen = await sealMailPayload(body, context, config);
-        } catch {
+        } catch (error) {
+          logMailFailure(job, 'MAIL_PAYLOAD_SEAL_FAILED', error);
           const observedAt = currentTime(runtime.now());
           const finished = await applyFinish(repository, job, {
             status: 'paused', errorCode: 'MAIL_PAYLOAD_SEAL_FAILED',
@@ -519,6 +546,7 @@ export function createMailDispatcher(repository: MailRepository, config: AuthCon
         const code = error instanceof DOMException && (error.name === 'AbortError' || error.name === 'TimeoutError')
           ? 'MAIL_TIMEOUT'
           : 'MAIL_NETWORK_ERROR';
+        logMailFailure(job, code, error, 'resend');
         const result = retryResult(code, attemptNumber, null, observedAt);
         const finished = await applyFinish(repository, job, result);
         return finished && attemptNumber >= MAIL_MAX_ATTEMPTS ? 'failed' : 'retry';
@@ -537,6 +565,7 @@ export function createMailDispatcher(repository: MailRepository, config: AuthCon
           }
         }
         if (!providerMessageId) {
+          logMailFailure(job, 'MAIL_PROVIDER_RESPONSE_UNKNOWN', new Error('Missing provider message ID'), 'resend', response.status);
           const finished = await applyFinish(repository, job, retryResult('MAIL_PROVIDER_RESPONSE_UNKNOWN', attemptNumber, null, observedAt));
           return finished && attemptNumber >= MAIL_MAX_ATTEMPTS ? 'failed' : 'retry';
         }
@@ -545,6 +574,8 @@ export function createMailDispatcher(repository: MailRepository, config: AuthCon
       }
 
       const errorName = resendErrorName(responseText);
+      const logRejected = (code: string) =>
+        logMailFailure(job, code, new Error('Mail provider request failed'), 'resend', response.status);
       // 配额拒收会把邮件放回队列，下一次领取时改走 Cloudflare。
       if (response.status === 429 && errorName === 'daily_quota_exceeded') {
         await repository.recordProviderQuota(job.id, job.leaseId, 'daily', reservation.attempt, observedAt);
@@ -555,6 +586,7 @@ export function createMailDispatcher(repository: MailRepository, config: AuthCon
         return 'retry';
       }
       if (response.status === 429 && errorName === 'rate_limit_exceeded') {
+        logRejected('MAIL_RATE_LIMIT');
         const result = retryResult('MAIL_RATE_LIMIT', attemptNumber, response.headers.get('retry-after'), observedAt);
         const finished = await applyFinish(repository, job, result);
         return finished && attemptNumber >= MAIL_MAX_ATTEMPTS ? 'failed' : 'retry';
@@ -564,23 +596,26 @@ export function createMailDispatcher(repository: MailRepository, config: AuthCon
         return finished && attemptNumber >= MAIL_MAX_ATTEMPTS ? 'failed' : 'retry';
       }
       if (response.status === 409 && errorName === 'invalid_idempotent_request') {
+        logRejected('MAIL_IDEMPOTENCY_INVALID');
         const finished = await applyFinish(repository, job, { status: 'failed', errorCode: 'MAIL_IDEMPOTENCY_INVALID', observedAt });
         return finished ? 'failed' : 'retry';
       }
       if (response.status === 401 || response.status === 403) {
+        logRejected('MAIL_PROVIDER_AUTH');
         const finished = await applyFinish(repository, job, {
           status: 'paused', errorCode: 'MAIL_PROVIDER_AUTH', nextAttemptAt: job.expiresAt, observedAt,
         });
         return finished ? 'paused' : 'retry';
       }
       if (response.status >= 500 && response.status <= 599) {
+        logRejected('MAIL_PROVIDER_SERVER_ERROR');
         const finished = await applyFinish(repository, job, retryResult('MAIL_PROVIDER_SERVER_ERROR', attemptNumber, null, observedAt));
         return finished && attemptNumber >= MAIL_MAX_ATTEMPTS ? 'failed' : 'retry';
       }
 
-      const finished = await applyFinish(repository, job, {
-        status: 'failed', errorCode: response.status === 429 ? 'MAIL_PROVIDER_429_UNKNOWN' : 'MAIL_PROVIDER_REJECTED', observedAt,
-      });
+      const errorCode = response.status === 429 ? 'MAIL_PROVIDER_429_UNKNOWN' : 'MAIL_PROVIDER_REJECTED';
+      logRejected(errorCode);
+      const finished = await applyFinish(repository, job, { status: 'failed', errorCode, observedAt });
       return finished ? 'failed' : 'retry';
   };
 

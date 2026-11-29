@@ -124,7 +124,7 @@ name = "SEND_EMAIL"
 
 [observability.logs]
 enabled = true
-# Do not log every successful GET/404 invocation.
+# Sample routine events in application code so Workers Logs retains failure events.
 invocation_logs = false
 head_sampling_rate = 1
 

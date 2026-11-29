@@ -58,15 +58,20 @@ describe('Native release routes', () => {
 
   it('returns 502 without caching an unavailable upstream response', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('boom', { status: 500 }));
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       const app = new Hono();
       registerNativeRoutes(app);
-      const response = await app.request('/api/v1/native/latest');
+      const response = await app.request('/api/v1/native/latest', { headers: { 'cf-ray': 'native-manifest' } });
 
       expect(response.status).toBe(502);
       expect(response.headers.get('cache-control')).toBe('no-store');
       await expect(response.json()).resolves.toEqual({ error: 'Native release manifest unavailable' });
+      expect(errors.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
+        expect.objectContaining({ metric: 'lastroweb.native_manifest_error', request_id: 'native-manifest' }),
+      );
     } finally {
+      errors.mockRestore();
       fetchMock.mockRestore();
     }
   });

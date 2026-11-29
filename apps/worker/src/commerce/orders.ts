@@ -173,8 +173,8 @@ export type CommerceOrderErrorCode =
   | 'COMMERCE_ORDER_UNAVAILABLE';
 
 export class CommerceOrderError extends Error {
-  constructor(public readonly code: CommerceOrderErrorCode) {
-    super(code);
+  constructor(public readonly code: CommerceOrderErrorCode, options?: ErrorOptions) {
+    super(code, options);
     this.name = 'CommerceOrderError';
   }
 }
@@ -1108,8 +1108,8 @@ export async function createOrderAndCheckout(
   if (dependencies.validateStripeConfiguration) {
     try {
       await dependencies.validateStripeConfiguration();
-    } catch {
-      throw new CommerceOrderError('COMMERCE_ORDER_UNAVAILABLE');
+    } catch (error) {
+      throw new CommerceOrderError('COMMERCE_ORDER_UNAVAILABLE', { cause: error });
     }
   }
   const keyDigest = await digestIdempotencyKey(input.idempotencyKey);
@@ -1144,8 +1144,8 @@ export async function createOrderAndCheckout(
     let existingSession;
     try {
       existingSession = await retrieveCheckoutSession(order.stripeCheckoutSessionId, order.checkoutExpiresAt, checkoutDependencies);
-    } catch {
-      throw new CommerceOrderError('COMMERCE_ORDER_UNAVAILABLE');
+    } catch (error) {
+      throw new CommerceOrderError('COMMERCE_ORDER_UNAVAILABLE', { cause: error });
     }
     if (existingSession.status === 'expired' || existingSession.expiresAt <= now) {
       await dependencies.repository.markCheckoutExpired(order.orderId, now);
@@ -1167,9 +1167,9 @@ export async function createOrderAndCheckout(
   let customerId: string;
   try {
     customerId = await dependencies.ensureCustomer(userId);
-  } catch {
+  } catch (error) {
     await dependencies.repository.markCheckoutFailed(order.orderId, dependencies.now());
-    throw new CommerceOrderError('COMMERCE_ORDER_UNAVAILABLE');
+    throw new CommerceOrderError('COMMERCE_ORDER_UNAVAILABLE', { cause: error });
   }
 
   const checkoutStartedAt = dependencies.now();
@@ -1195,7 +1195,7 @@ export async function createOrderAndCheckout(
   } catch (error) {
     await dependencies.repository.markCheckoutFailed(order.orderId, dependencies.now());
     if (error instanceof CommerceOrderError) throw error;
-    throw new CommerceOrderError('COMMERCE_ORDER_UNAVAILABLE');
+    throw new CommerceOrderError('COMMERCE_ORDER_UNAVAILABLE', { cause: error });
   }
   if (session.status === 'expired' || session.expiresAt <= dependencies.now()) {
     await dependencies.repository.markCheckoutExpired(order.orderId, dependencies.now());
@@ -1214,7 +1214,7 @@ export async function getCommerceOrder(
   userIdInput: string,
   orderIdInput: string,
   dependencies: OrderDependencies,
-  options: { includeCheckoutUrl?: boolean } = {},
+  options: { includeCheckoutUrl?: boolean; onCheckoutStatusFailure?: (error: unknown) => void } = {},
 ): Promise<CommerceOrderView> {
   let userId: string;
   let orderId: string;
@@ -1251,8 +1251,8 @@ export async function getCommerceOrder(
         if (session.status === 'open' && session.paymentStatus === 'unpaid') checkoutUrl = session.checkoutUrl;
         else if (session.status === 'expired' || session.expiresAt <= dependencies.now()) checkoutState = 'expired';
         else if (session.status === 'complete') paymentState = 'processing';
-      } catch {
-        // A history read remains useful while Stripe is temporarily unavailable.
+      } catch (error) {
+        options.onCheckoutStatusFailure?.(error);
       }
     }
   }

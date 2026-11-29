@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { Hono } from 'hono';
 import { registerLastroAccountRoute } from '../src/routes/lastro-accounts';
+import { createApp as createWorkerApp } from '../src/index';
 
 function createApp(): Hono {
   const app = new Hono();
@@ -100,8 +101,31 @@ describe('lastro account status route', () => {
     expect((await postStatus({ userid: 'a', user_pass: 'b' })).status).toBe(502);
   });
 
+  it('keeps expected LastRO upstream failures out of Worker error logs', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const app = createWorkerApp({} as never);
+      for (const fetch of [
+        vi.fn().mockResolvedValue(new Response(null, { status: 503 })),
+        vi.fn().mockRejectedValue(new TypeError('network failure')),
+        vi.fn().mockResolvedValue(new Response('<html>not json')),
+        vi.fn().mockResolvedValue(new Response('[]')),
+      ]) {
+        vi.stubGlobal('fetch', fetch);
+        const response = await app.request('/api/v1/lastro/account-status', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ userid: 'a', user_pass: 'b' }),
+        });
+        expect(response.status).toBe(502);
+        await expect(response.json()).resolves.toMatchObject({ error: { code: 'upstream_unavailable', retryable: true } });
+      }
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it('is registered without a database', async () => {
-    const { createApp: createWorkerApp } = await import('../src/index');
     mockUpstream('2');
     const app = createWorkerApp({} as never);
     const response = await app.request('/api/v1/lastro/account-status', {

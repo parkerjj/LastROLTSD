@@ -25,6 +25,20 @@ describe('Worker account route wiring', () => {
   beforeEach(() => vi.spyOn(console, 'error').mockImplementation(() => undefined));
   afterEach(() => vi.restoreAllMocks());
 
+  it('logs the original auth setup failure and returns a correlated retryable response', async () => {
+    const app = createApp({
+      ENVIRONMENT: 'test', BUILD_VERSION: 'test', MAX_BODY_BYTES: 512 * 1024, AUTH_ENABLED: 'true',
+    } as AppEnv);
+    const response = await app.request('/api/v1/auth/csrf', { headers: { 'cf-ray': 'auth-setup' } });
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'AUTH_UNAVAILABLE', request_id: 'auth-setup', retryable: true },
+    });
+    expect(vi.mocked(console.error).mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
+      expect.objectContaining({ metric: 'lastroweb.auth_error', request_id: 'auth-setup', error_class: 'AuthFailure' }),
+    );
+  });
+
   it('keeps every account route out of ASSETS and returns JSON 404 for unknown account paths', async () => {
     const assetsFetch = vi.fn(async () => new Response('asset'));
     const app = createApp({

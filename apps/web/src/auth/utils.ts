@@ -1,4 +1,4 @@
-import { AuthApiError } from './api';
+import { userErrorMessage } from '../request-error';
 import type { AuthAcceptedResponse, MailAvailability } from './types';
 
 export function parseDisplayName(value: string): string | null {
@@ -14,9 +14,7 @@ export function validatePassword(value: string): string | null {
 }
 
 export function authErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof AuthApiError && error.status === 401) return '登录状态已失效，请重新登录。';
-  if (error instanceof AuthApiError && error.status === 503) return '账号服务暂不可用，请重试。';
-  return error instanceof Error ? error.message : fallback;
+  return userErrorMessage(error, fallback, { 503: '账号服务暂不可用，请重试。' });
 }
 
 export function acceptedMessage(response: AuthAcceptedResponse, purpose: 'register' | 'verify' | 'reset'): string {

@@ -420,6 +420,31 @@ describe('account mail preparation', () => {
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ from: 'auth@example.test' }));
   });
 
+  it('classifies and records Cloudflare transport exceptions with no provider code', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const now = 1_800_000_000_000;
+      const send = vi.fn(async function providerSend() { throw new TypeError('provider report includes private-display-name'); });
+      const config = authConfig({ MAIL_FROM: 'LTSD <auth@example.test>', SEND_EMAIL: { send } as MailSendBinding });
+      const job = await preparePasswordChangedMail({
+        mailId: '123e4567-e89b-12d3-a456-426614174022',
+        userId: '10000', email: 'pilot@example.test', displayName: 'Pilot', createdAt: now,
+      }, config);
+      const repository = new FakeMailRepository(job);
+      repository.provider = 'cloudflare';
+      const dispatcher = createMailDispatcher(repository, config, { now: () => now, fetch: vi.fn() as typeof globalThis.fetch });
+      await expect(dispatcher.sendOne(now)).resolves.toBe('retry');
+      expect(repository.finishes).toMatchObject([{ status: 'retry', errorCode: 'MAIL_NETWORK_ERROR' }]);
+      expect(errors.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(expect.objectContaining({
+        metric: 'lastroweb.auth_mail_delivery_failed', code: 'MAIL_NETWORK_ERROR', provider: 'cloudflare',
+        error_class: 'TypeError', attempt: 1, stack: expect.stringContaining('providerSend'),
+      }));
+      expect(JSON.stringify(errors.mock.calls)).not.toContain('private-display-name');
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it.each([
     { code: 'E_DAILY_LIMIT_EXCEEDED', expected: 'retry' as const, quota: ['daily'], finishes: [] as string[] },
     { code: 'E_RATE_LIMIT_EXCEEDED', expected: 'retry' as const, quota: [], finishes: ['retry'] },

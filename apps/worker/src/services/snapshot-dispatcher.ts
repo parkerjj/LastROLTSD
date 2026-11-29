@@ -3,7 +3,7 @@ import type { AppEnv } from '../env';
 import type { SnapshotRepository } from '../db/snapshot-repository';
 import type { SnapshotMessage } from './full-upload';
 import { runSnapshotJobChunk } from './snapshot-jobs';
-import { logError, logWarn } from '../observability';
+import { logError } from '../observability';
 
 export function isSnapshotMessage(value: unknown): value is SnapshotMessage {
   if (!value || typeof value !== 'object') return false;
@@ -22,9 +22,9 @@ export function createSnapshotDispatcher(env: AppEnv, repo: SnapshotRepository) 
     try {
       await env.SNAPSHOT_QUEUE.send(body);
       return 'queued';
-    } catch {
+    } catch (error) {
       // Reservations are conservative: an ambiguous send may already be queued.
-      logWarn('lastroweb.snapshot_queue_unavailable', { source_id: body.sourceId, snapshot_id: body.snapshotId, generation: body.generation });
+      logError('lastroweb.snapshot_queue_unavailable', error, { source_id: body.sourceId, snapshot_id: body.snapshotId, generation: body.generation, fallback: 'cron' });
       return 'cron_fallback';
     }
   };
@@ -39,13 +39,19 @@ export async function processSnapshotWakeup(env: AppEnv, repo: SnapshotRepositor
       reconcileBatchSize: env.SNAPSHOT_RECONCILE_BATCH_SIZE ?? 200,
     }));
   } catch (error) {
-    await repo.fail(job);
+    try {
+      await repo.fail(job);
+    } catch (rollbackError) {
+      logError('lastroweb.snapshot_job_fail_update_failed', rollbackError, {
+        source_id: job.sourceId, snapshot_id: job.snapshotId, generation: job.generation,
+      });
+    }
     throw error;
   }
   // Dispatch follows the commit. A failed send leaves durable work for Cron.
   if (next) {
     try { await createSnapshotDispatcher(env, repo)(next); }
-    catch { logWarn('lastroweb.snapshot_dispatch_fallback', { source_id: next.sourceId, snapshot_id: next.snapshotId, generation: next.generation }); }
+    catch (error) { logError('lastroweb.snapshot_dispatch_fallback', error, { source_id: next.sourceId, snapshot_id: next.snapshotId, generation: next.generation, fallback: 'cron' }); }
   }
 }
 
@@ -60,13 +66,16 @@ export async function consumeSnapshotBatch(messages: readonly SnapshotQueueMessa
   const message = messages[0]!;
   if (!isSnapshotMessage(message.body)) {
     message.ack();
-    logError('lastroweb.snapshot_queue_message_invalid', new Error('Snapshot queue message failed validation'), { body: message.body });
+    logError('lastroweb.snapshot_queue_message_invalid', new Error('Snapshot queue message failed validation'));
     return;
   }
   try {
     await processSnapshotWakeup(env, repo, message.body);
     message.ack();
-  } catch {
+  } catch (error) {
+    logError('lastroweb.snapshot_queue_processing_failed', error, {
+      source_id: message.body.sourceId, snapshot_id: message.body.snapshotId, generation: message.body.generation,
+    });
     message.retry({ delaySeconds: 60 });
   }
 }

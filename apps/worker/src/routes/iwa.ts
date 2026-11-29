@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import type { AppEnv } from '../env';
+import { logRequestError, requestId } from '../middleware/errors';
 
 /**
  * Chrome IWA Release 安装包解析路由。
@@ -99,11 +100,12 @@ export function registerIwaRoutes(app: Hono<any>, env: AppEnv): void {
     let latest: IwaVersion | null;
     try {
       latest = await loadLatest(env);
-    } catch {
-      return new Response('update manifest unavailable', { status: 502, headers: { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=UTF-8' } });
+    } catch (error) {
+      logRequestError('lastroweb.iwa_manifest_error', error, c.req.raw, { status: 502 });
+      return releaseError(c.req.raw, 502, 'download');
     }
     if (!latest) {
-      return new Response('no release available', { status: 404, headers: { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=UTF-8' } });
+      return releaseError(c.req.raw, 404, 'download');
     }
     const redirect = c.redirect(latest.src, 302);
     redirect.headers.set('cache-control', RESPONSE_CACHE_CONTROL);
@@ -114,12 +116,27 @@ export function registerIwaRoutes(app: Hono<any>, env: AppEnv): void {
     let latest: IwaVersion | null;
     try {
       latest = await loadLatest(env);
-    } catch {
-      return new Response(JSON.stringify({ error: 'update manifest unavailable' }), { status: 502, headers: { 'cache-control': 'no-store', 'content-type': 'application/json; charset=UTF-8' } });
+    } catch (error) {
+      logRequestError('lastroweb.iwa_manifest_error', error, c.req.raw, { status: 502 });
+      return releaseError(c.req.raw, 502, 'info');
     }
     if (!latest) {
-      return new Response(JSON.stringify({ error: 'no release available' }), { status: 404, headers: { 'cache-control': 'no-store', 'content-type': 'application/json; charset=UTF-8' } });
+      return releaseError(c.req.raw, 404, 'info');
     }
     return c.json({ version: latest.version, src: latest.src }, 200, { 'cache-control': RESPONSE_CACHE_CONTROL });
   });
+}
+
+function releaseError(request: Request, status: 404 | 502, format: 'download' | 'info'): Response {
+  const id = requestId(request);
+  const message = status === 502
+    ? '暂时无法读取 IWA 客户端发布信息。请稍后返回下载页重试。'
+    : '目前没有可下载的 IWA 客户端版本。请返回下载页查看其他版本。';
+  const headers = { 'cache-control': 'no-store', 'x-request-id': id };
+  if (format === 'download') {
+    return new Response(`${message}\n请求编号 ${id}`, { status, headers: { ...headers, 'content-type': 'text/plain; charset=utf-8' } });
+  }
+  return Response.json({
+    error: status === 502 ? 'update manifest unavailable' : 'no release available', message, request_id: id,
+  }, { status, headers });
 }

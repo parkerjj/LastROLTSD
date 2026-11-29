@@ -12,8 +12,7 @@ import {
   parseGuestbookSubmission,
 } from '../domain/guestbook';
 import { guestbookRateKey, type GuestbookRepository } from '../db/guestbook-repository';
-import { jsonError, requestId } from '../middleware/errors';
-import { logError } from '../observability';
+import { jsonError, logRequestError, requestId } from '../middleware/errors';
 import { NOOP_ACTIVITY_RECORDER, type ActivityRecorder } from '../activity/recorder';
 import { AuthFailure, type AuthIdentity } from '../auth/types';
 
@@ -68,7 +67,10 @@ export function registerGuestbookRoutes(app: Hono<any>, repo: GuestbookRepositor
       await config.auth.assertSession(request, identity);
       return { userId: identity.userId };
     } catch (error) {
-      if (error instanceof AuthFailure) return { response: jsonError(error.code, error.publicMessage, error.status, id) };
+      if (error instanceof AuthFailure) {
+        if (error.status >= 500) logRequestError('lastroweb.guestbook_error', error, request, { status: error.status, code: error.code });
+        return { response: jsonError(error.code, error.publicMessage, error.status, id) };
+      }
       throw error;
     }
   }
@@ -109,8 +111,8 @@ export function registerGuestbookRoutes(app: Hono<any>, repo: GuestbookRepositor
       return c.json({ item }, 201, { 'cache-control': 'no-store' });
     } catch (error) {
       if (error instanceof GuestbookValidationError) return jsonError('bad_request', error.message, 400, id);
-      logError('lastroweb.guestbook_error', error, { request_id: id });
-      return jsonError('internal_error', 'Internal Server Error', 500, id, { retryable: true });
+      logRequestError('lastroweb.guestbook_error', error, c.req.raw, { status: 500, code: 'internal_error' });
+      return jsonError('internal_error', '无法确认留言操作是否完成，请刷新留言板查看后再试', 500, id, { retryable: true });
     }
   });
 
@@ -135,8 +137,8 @@ export function registerGuestbookRoutes(app: Hono<any>, repo: GuestbookRepositor
       return c.json({ item }, 200, { 'cache-control': 'no-store' });
     } catch (error) {
       if (error instanceof GuestbookValidationError) return jsonError('bad_request', error.message, 400, id);
-      logError('lastroweb.guestbook_error', error, { request_id: id });
-      return jsonError('internal_error', 'Internal Server Error', 500, id, { retryable: true });
+      logRequestError('lastroweb.guestbook_error', error, c.req.raw, { status: 500, code: 'internal_error' });
+      return jsonError('internal_error', '无法确认留言操作是否完成，请刷新留言板查看后再试', 500, id, { retryable: true });
     }
   });
 
@@ -162,8 +164,8 @@ export function registerGuestbookRoutes(app: Hono<any>, repo: GuestbookRepositor
       return c.json({ item }, 201, { 'cache-control': 'no-store' });
     } catch (error) {
       if (error instanceof GuestbookValidationError) return jsonError('bad_request', error.message, 400, id);
-      logError('lastroweb.guestbook_error', error, { request_id: id });
-      return jsonError('internal_error', 'Internal Server Error', 500, id, { retryable: true });
+      logRequestError('lastroweb.guestbook_error', error, c.req.raw, { status: 500, code: 'internal_error' });
+      return jsonError('internal_error', '无法确认留言操作是否完成，请刷新留言板查看后再试', 500, id, { retryable: true });
     }
   });
 
@@ -182,8 +184,8 @@ export function registerGuestbookRoutes(app: Hono<any>, repo: GuestbookRepositor
       return c.json({ item: { id: replyId, content, editedAt: now } }, 200, { 'cache-control': 'no-store' });
     } catch (error) {
       if (error instanceof GuestbookValidationError) return jsonError('bad_request', error.message, 400, id);
-      logError('lastroweb.guestbook_error', error, { request_id: id });
-      return jsonError('internal_error', 'Internal Server Error', 500, id, { retryable: true });
+      logRequestError('lastroweb.guestbook_error', error, c.req.raw, { status: 500, code: 'internal_error' });
+      return jsonError('internal_error', '无法确认留言操作是否完成，请刷新留言板查看后再试', 500, id, { retryable: true });
     }
   });
 
@@ -196,8 +198,11 @@ export function registerGuestbookRoutes(app: Hono<any>, repo: GuestbookRepositor
         try {
           const identity = await config.auth.authenticate(c.req.raw);
           currentUserId = identity.userId;
-        } catch {
+        } catch (error) {
           // 未登录 → 匿名访问，hasReplied 为 null
+          if (!(error instanceof AuthFailure) || error.status >= 500) {
+            logRequestError('lastroweb.guestbook_identity_error', error, c.req.raw, { fallback: 'anonymous' });
+          }
         }
       }
       const item = await repo.readById(entryId, Date.now(), currentUserId);

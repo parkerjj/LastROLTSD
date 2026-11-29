@@ -47,7 +47,9 @@ For diagnosis, use sanitized Worker error categories and aggregate counts by out
 
 2026-10-24 观察到 `*/2 * * * *` 在控制台已注册、`wrangler tail` 中却从未触发，而每分钟的 `* * * * *` 与 `*/5` 正常。因此上文所说的账号 tick 现在由每分钟 cron 每分钟执行一次（先于快照任务运行，失败只记日志、不影响快照），`*/2` 触发器已从 `wrangler.toml` 移除；`scheduled` 里的 `*/2` 分支仅为兼容保留。tick 每次仍最多领取 1 封，作为队列唤醒的兜底。
 
-排查“发件箱有 `PENDING` 却没人发”时，用 `wrangler tail lastroweb-production --format pretty` 观察下列错误级别日志（`CURRENT_LOG_LEVEL` 为 error，warn/info 不会输出；日志采样率已设为 100%（`observability.logs.head_sampling_rate = 1`），正常请求不产生日志行，所以只会记录错误；追踪 Traces 仍是 1% 采样，实时 tail 不受采样影响）：
+Worker 的错误和警告事件全量写入 Workers Logs，普通请求和任务日志在应用层按 1% 抽样。按页面显示的请求编号搜索 `request_id`，可以看到对应的路由、状态和错误码，以及可用的异常堆栈和上游请求编号。图片和 LastRO 反代遇到已识别的源站失败时仍会返回对应状态，Worker 跳过这些源站失败的应用日志。Worker 自身产生的失败照常记录。
+
+排查“发件箱有 `PENDING` 却没人发”时，可在 Workers Logs 或 `wrangler tail lastroweb-production --format pretty` 中按下列事件名查询。
 
 | `metric` | 含义 |
 | --- | --- |

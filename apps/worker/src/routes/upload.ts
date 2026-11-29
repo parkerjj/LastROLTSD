@@ -9,7 +9,7 @@ import type { AppEnv } from '../env';
 import type { MarketRepository, UploadResultLike } from '../db/repository';
 import { recordUploadError } from '../observability';
 import type { AuthenticatedSource } from '../middleware/auth';
-import { MysqlDatabaseError } from '../db/mysql-client';
+import { mysqlErrorContext } from '../db/mysql-error-context';
 import { createListingStateService } from '../services/state-transition';
 
 interface UploadErrorMetadata {
@@ -35,8 +35,12 @@ export async function uploadResponse(
   let source: AuthenticatedSource | undefined;
   let bodyBytes = 0;
   let stage = 'read_body';
-  const logError = (code: string, message: string, status: number, errorClass: string, metadata: UploadErrorMetadata, details?: Record<string, unknown>): Response => {
-    recordUploadError({ requestId: id, status, code, message, errorClass, ...(source ? { sourceId: source.id } : {}), details: { stage, body_bytes: bodyBytes, retryable: metadata.retryable, ...details } });
+  const fail = (code: string, message: string, status: number, errorClass: string, metadata: UploadErrorMetadata, details?: Record<string, unknown>, error?: unknown): Response => {
+    recordUploadError({
+      requestId: id, route: '/api/v1/market/upload', method: rawRequest.method, status, code, message, errorClass, error,
+      ...(source ? { sourceId: source.id } : {}),
+      details: { stage, body_bytes: bodyBytes, retryable: metadata.retryable, ...details },
+    });
     const response = jsonError(code, message, status, id, { retryable: metadata.retryable, ...(metadata.action === undefined ? {} : { action: metadata.action }) });
     if (metadata.retryAfter !== undefined) response.headers.set('retry-after', metadata.retryAfter);
     return response;
@@ -50,20 +54,20 @@ export async function uploadResponse(
       stage = 'rate_limit';
       try {
         const limiterResponse = await env.UPLOAD_LIMITER.fetch('https://lastroweb.invalid/upload-limit', { method: 'POST', headers: { 'x-source-id': source.id } });
-        if (limiterResponse.status === 429) return logError('rate_limited', 'Upload rate limit exceeded', 429, 'LimitError', { retryable: true, retryAfter: limiterResponse.headers.get('retry-after') ?? '60' }, { expected: 'upload limiter allows request', actual: 429 });
-        if (!limiterResponse.ok) return logError('limiter_unavailable', 'Upload limiter unavailable', 503, 'LimiterError', { retryable: true }, { expected: 'upload limiter 2xx response', actual: limiterResponse.status });
-      } catch {
-        return logError('limiter_unavailable', 'Upload limiter unavailable', 503, 'LimiterError', { retryable: true });
+        if (limiterResponse.status === 429) return fail('rate_limited', 'Upload rate limit exceeded', 429, 'LimitError', { retryable: true, retryAfter: limiterResponse.headers.get('retry-after') ?? '60' }, { expected: 'upload limiter allows request', actual: 429 });
+        if (!limiterResponse.ok) return fail('limiter_unavailable', 'Upload limiter unavailable', 503, 'LimiterError', { retryable: true }, { expected: 'upload limiter 2xx response', actual: limiterResponse.status });
+      } catch (error) {
+        return fail('limiter_unavailable', 'Upload limiter unavailable', 503, error instanceof Error ? error.name : 'LimiterError', { retryable: true }, undefined, error);
       }
     }
     stage = 'validate';
     const idempotencyKey = rawRequest.headers.get('idempotency-key') ?? undefined;
-    if (!isValidIdempotencyKey(idempotencyKey)) return logError('invalid_idempotency_key', 'Idempotency-Key header is required and must be printable ASCII', 400, 'UploadRequestError', { retryable: false }, { expected: 'a printable Idempotency-Key header', actual: idempotencyKey === undefined ? 'missing' : 'invalid' });
-    if (bodyBytes > env.MAX_BODY_BYTES) return logError('payload_too_large', 'Upload body exceeds configured limit', 413, 'LimitError', { retryable: false, action: 'reshard_upload' }, { expected: env.MAX_BODY_BYTES, actual: bodyBytes });
+    if (!isValidIdempotencyKey(idempotencyKey)) return fail('invalid_idempotency_key', 'Idempotency-Key header is required and must be printable ASCII', 400, 'UploadRequestError', { retryable: false }, { expected: 'a printable Idempotency-Key header', actual: idempotencyKey === undefined ? 'missing' : 'invalid' });
+    if (bodyBytes > env.MAX_BODY_BYTES) return fail('payload_too_large', 'Upload body exceeds configured limit', 413, 'LimitError', { retryable: false, action: 'reshard_upload' }, { expected: env.MAX_BODY_BYTES, actual: bodyBytes });
     let parsed: unknown;
-    try { parsed = JSON.parse(raw); } catch { return logError('malformed_json', 'Malformed JSON', 400, 'UploadValidationError', { retryable: false }, { expected: 'valid JSON', actual: 'JSON parse failed' }); }
+    try { parsed = JSON.parse(raw); } catch { return fail('malformed_json', 'Malformed JSON', 400, 'UploadValidationError', { retryable: false }, { expected: 'valid JSON', actual: 'JSON parse failed' }); }
     const request = parseUploadRequest(parsed);
-    if (idempotencyKey !== canonicalBatchId(request)) return logError('idempotency_key_mismatch', 'Idempotency-Key must match the canonical snapshot part', 400, 'UploadValidationError', { retryable: false }, { expected: 'canonical snapshot part', actual: 'mismatch' });
+    if (idempotencyKey !== canonicalBatchId(request)) return fail('idempotency_key_mismatch', 'Idempotency-Key must match the canonical snapshot part', 400, 'UploadValidationError', { retryable: false }, { expected: 'canonical snapshot part', actual: 'mismatch' });
     if (bodyBytes > MAX_UPLOAD_BYTES) throw new LimitError(413, 'payload_too_large', 'Upload body exceeds 512 KiB', 'reshard_upload');
     stage = request.snapshot_mode === 'full' ? 'receive_full_part' : 'ingest';
     const result = handler ? await handler(source, request, idempotencyKey)
@@ -73,22 +77,19 @@ export async function uploadResponse(
   } catch (error) {
     if (error instanceof UploadValidationError) {
       const limitExceeded = isUploadLimitValidationError(error);
-      return logError(
+      return fail(
         limitExceeded ? 'upload_limit_exceeded' : 'invalid_upload',
         limitExceeded ? 'Upload exceeds configured structural limits' : 'Invalid upload request',
         limitExceeded ? 413 : 422,
         error.name,
         limitExceeded ? { retryable: false, action: 'reshard_upload' } : { retryable: false },
-        { issue_count: error.issues.length, issues: error.issues.slice(0, 10).map((issue) => ({ path: issue.path, code: issue.code })) },
+        { issue_count: error.issues.length, issue_codes: [...new Set(error.issues.map((issue) => issue.code))] },
       );
     }
-    if (error instanceof AuthError) return logError(error.status === 401 ? 'unauthorized' : 'source_disabled', error.message, error.status, error.name, { retryable: false }, { expected: error.details.expected, actual: error.details.actual });
-    if (error instanceof LimitError) return logError(error.code, error.message, error.status, error.name, { retryable: error.status === 429, ...(error.action === undefined ? {} : { action: error.action }) }, { expected: 'configured upload limits', actual: error.message });
-    if (error instanceof IngestionError) return logError(error.code, error.message, error.status, error.name, { retryable: error.retryable, ...(error.action === undefined ? {} : { action: error.action }), ...(error.retryAfterSeconds === undefined ? {} : { retryAfter: String(error.retryAfterSeconds) }) }, { expected: 'upload can be ingested', actual: error.message });
-    return logError('internal_error', 'Unexpected internal error', 500, error instanceof Error ? error.name : 'UnknownError', { retryable: true }, {
-      ...(error instanceof MysqlDatabaseError ? { mysql_code: error.code, mysql_errno: error.errno, mysql_sql_state: error.sqlState,
-        mysql_operation: error.operation, mysql_cause_type: error.causeType,
-        mysql_client_reason: error.clientReason, mysql_cause_frames: error.causeFrames } : {}),
-    });
+    if (error instanceof AuthError) return fail(error.status === 401 ? 'unauthorized' : 'source_disabled', error.message, error.status, error.name, { retryable: false });
+    if (error instanceof LimitError) return fail(error.code, error.message, error.status, error.name, { retryable: error.status === 429, ...(error.action === undefined ? {} : { action: error.action }) });
+    if (error instanceof IngestionError) return fail(error.code, error.message, error.status, error.name, { retryable: error.retryable, ...(error.action === undefined ? {} : { action: error.action }), ...(error.retryAfterSeconds === undefined ? {} : { retryAfter: String(error.retryAfterSeconds) }) }, undefined, error.status >= 500 ? error : undefined);
+    return fail('internal_error', 'Upload could not be completed. Retry with the same Idempotency-Key.', 500, error instanceof Error ? error.name : 'UnknownError',
+      { retryable: true }, mysqlErrorContext(error), error);
   }
 }

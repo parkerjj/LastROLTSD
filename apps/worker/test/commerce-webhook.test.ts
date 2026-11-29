@@ -272,11 +272,22 @@ describe('Stripe commerce webhook inbox', () => {
   it('returns non-2xx when inbox persistence fails so Stripe can retry', async () => {
     const repository = new WebhookRepository();
     repository.failWrites = true;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    const response = await receiveStripeEvent(await signedRequest(event()), dependencies(repository));
+    try {
+      const request = await signedRequest(event());
+      request.headers.set('cf-ray', 'webhook-failure-probe');
+      const response = await receiveStripeEvent(request, dependencies(repository));
 
-    expect(response.status).toBe(503);
-    expect(repository.eventIds.size).toBe(0);
+      expect(response.status).toBe(503);
+      expect(repository.eventIds.size).toBe(0);
+      expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(expect.objectContaining({
+        request_id: 'webhook-failure-probe', failure_stage: 'process_webhook',
+        message: 'database unavailable', stack: expect.stringContaining('commerce-webhook.test.ts'),
+      }));
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('rolls back the persisted event when enqueueing its order job fails', async () => {

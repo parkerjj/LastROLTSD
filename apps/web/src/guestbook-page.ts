@@ -5,10 +5,11 @@ import {
   findCatalogMatches,
 } from "./catalog";
 import { cleanItemDescription, rmsAssetUrl } from "./render";
+import { userErrorMessage } from "./request-error";
 import { tierBadge } from "./tier";
 import { siteNavMarkup, mountSiteNav } from "./nav";
 import { injectLegalLinksIntoFooters } from "./footer-links";
-import { authApi, AuthApiError, type AuthApiClient } from "./auth/api";
+import { authApi, type AuthApiClient } from "./auth/api";
 import { authStore, type AuthStore } from "./auth/store";
 import type {
   GuestbookAuthor,
@@ -436,6 +437,7 @@ export function mountGuestbookPage(
       renderSuggestions(findCatalogMatches(catalog, itemQuery.value));
     } catch {
       renderSuggestions([]);
+      selectedHelp.textContent = "暂时无法加载道具。再次输入可重试，仍可选择 Zeny。";
     }
   });
   itemQuery.addEventListener("focus", () => {
@@ -448,7 +450,10 @@ export function mountGuestbookPage(
         catalogById = new Map(catalog.map((item) => [item.itemId, item]));
         renderSuggestions(findCatalogMatches(catalog, itemQuery.value));
       })
-      .catch(() => renderSuggestions([]));
+      .catch(() => {
+        renderSuggestions([]);
+        selectedHelp.textContent = "暂时无法加载道具。再次输入可重试，仍可选择 Zeny。";
+      });
   });
   document.addEventListener("click", (event) => {
     if ((event.target as Element | null)?.closest("#guestbook-item-picker")) return;
@@ -532,7 +537,7 @@ export function mountGuestbookPage(
       prev.disabled = pageIndex === 0;
       pageStatus.textContent = `第 ${pageIndex + 1} 页 · ${page.items.length} 条`;
     } catch (error) {
-      results.innerHTML = `<div class="guestbook-state guestbook-state--error"><i class="ph ph-warning-circle" aria-hidden="true"></i><strong>登记加载失败</strong><span>${escapeHtml(error instanceof Error ? error.message : "请稍后重试")}</span><button type="button" id="guestbook-retry">重新加载</button></div>`;
+      results.innerHTML = `<div class="guestbook-state guestbook-state--error" role="alert"><i class="ph ph-warning-circle" aria-hidden="true"></i><strong>登记加载失败</strong><span>${escapeHtml(userErrorMessage(error, "请稍后重试。"))}</span><button type="button" id="guestbook-retry">重新加载</button></div>`;
       results
         .querySelector("#guestbook-retry")
         ?.addEventListener(
@@ -560,11 +565,6 @@ export function mountGuestbookPage(
     ).trim();
     const next2 = template.content.firstElementChild;
     if (next2) article.replaceWith(next2);
-  }
-
-  function errorText(error: unknown): string {
-    if (error instanceof AuthApiError) return error.message;
-    return error instanceof Error ? error.message : "操作失败，请稍后重试。";
   }
 
   /* ---- 编辑 / 回复：事件委托 ---- */
@@ -604,7 +604,7 @@ export function mountGuestbookPage(
         );
         replaceEntry(result.item);
       } catch (error) {
-        editorStatus.textContent = errorText(error);
+        editorStatus.textContent = userErrorMessage(error, "登记未能更新，请稍后重试。");
         button.disabled = false;
       }
     });
@@ -638,7 +638,7 @@ export function mountGuestbookPage(
           replaceEntry(entry);
         }
       } catch (error) {
-        editorStatus.textContent = errorText(error);
+        editorStatus.textContent = userErrorMessage(error, "回复未能更新，请稍后重试。");
         button.disabled = false;
       }
     });
@@ -659,7 +659,7 @@ export function mountGuestbookPage(
       entry.replies = [...(entry.replies ?? []), result.item];
       replaceEntry(entry);
     } catch (error) {
-      composeStatus.textContent = errorText(error);
+      composeStatus.textContent = userErrorMessage(error, "回复未能发出，请稍后重试。");
       button.disabled = false;
     }
   }
@@ -685,7 +685,7 @@ export function mountGuestbookPage(
       }
     } catch (error) {
       button.disabled = false;
-      view.alert(`删除失败：${errorText(error)}`);
+      view.alert(userErrorMessage(error, "未能删除内容，请稍后重试。"));
     }
   }
 
@@ -731,14 +731,13 @@ export function mountGuestbookPage(
       const article = loadRepliesBtn.closest<HTMLElement>("article[data-entry-id]");
       if (!article || !Number.isSafeInteger(entryId)) return;
       loadRepliesBtn.disabled = true;
-      const prevLabel = loadRepliesBtn.innerHTML;
       loadRepliesBtn.innerHTML = '<i class="ph ph-circle-notch" aria-hidden="true"></i> 加载中…';
       try {
         const detail = await api.getGuestbookEntry(entryId);
         replaceEntry(detail.item);
       } catch {
         loadRepliesBtn.disabled = false;
-        loadRepliesBtn.innerHTML = '<i class="ph ph-warning-circle" aria-hidden="true"></i> 加载失败，点击重试';
+        loadRepliesBtn.innerHTML = '<i class="ph ph-warning-circle" aria-hidden="true"></i> 回复加载失败，点击重试';
       }
     }
   });
@@ -790,7 +789,7 @@ export function mountGuestbookPage(
       pageCursors = [null];
       await loadPage();
     } catch (error) {
-      status.textContent = errorText(error);
+      status.textContent = userErrorMessage(error, "登记未能发布，请稍后重试。");
     } finally {
       submit.disabled = false;
     }

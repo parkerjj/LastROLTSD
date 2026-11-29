@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { registerAppConfigRoutes, type AppConfigDeps } from '../src/app-config/router';
 import { AuthFailure } from '../src/auth/types';
@@ -87,8 +87,20 @@ describe('GET /api/v1/app/config', () => {
   });
 
   it('读开关失败：503', async () => {
-    const { app } = fixture({ readFlag: async () => { throw new Error('db down'); } });
-    expect((await app.request('/api/v1/app/config')).status).toBe(503);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { app } = fixture({ readFlag: async () => { throw new TypeError('db down'); } });
+      const response = await app.request('/api/v1/app/config', { headers: { 'cf-ray': 'app-config' } });
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { code: 'unavailable', request_id: 'app-config', retryable: true },
+      });
+      expect(errors.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
+        expect.objectContaining({ metric: 'lastroweb.app_config_error', request_id: 'app-config', error_class: 'TypeError' }),
+      );
+    } finally {
+      errors.mockRestore();
+    }
   });
 });
 
