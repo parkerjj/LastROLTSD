@@ -13,6 +13,8 @@ import { assertCommerceId } from './repository';
 import type { PromotionPreview, StripePreviewItem } from './promotion-preview';
 import { PromotionCodeError } from './promotion-preview';
 import type { CommerceTermDays, QuoteSelection } from './quote-input';
+import type { AuthSessionResponse } from '../auth/types';
+import { measureQuoteStage, type QuoteTiming } from './diagnostics';
 
 const QUOTE_TTL_MS = 2 * 60 * 1000;
 const MAX_QUOTE_ITEMS = 1000;
@@ -105,12 +107,17 @@ export interface QuoteRepository {
   insertQuote(record: QuotePersistenceRecord): Promise<string>;
 }
 
+export interface QuoteRequestContext {
+  profile?: AuthSessionResponse['user'];
+  timing?: QuoteTiming;
+}
+
 export interface QuoteDependencies {
   repository: QuoteRepository;
   pricingVersion: string;
   now: () => number;
   productIds: Partial<Record<CommerceProductKey, string>>;
-  previewPromotion?: (promotionCode: string, items: readonly StripePreviewItem[], userId: string) => Promise<PromotionPreview>;
+  previewPromotion?: (promotionCode: string, items: readonly StripePreviewItem[], userId: string, context?: QuoteRequestContext) => Promise<PromotionPreview>;
 }
 
 export type CommerceQuoteErrorCode =
@@ -424,6 +431,7 @@ async function hashInput(input: { selection: readonly QuoteSelection[]; promotio
 export async function createQuote(
   input: { userId: string; selection: QuoteSelection[]; promotionCode?: string },
   dependencies: QuoteDependencies,
+  context?: QuoteRequestContext,
 ): Promise<CommerceQuote> {
   let userId: string;
   try {
@@ -435,7 +443,7 @@ export async function createQuote(
   const now = dependencies.now();
   if (!Number.isSafeInteger(now) || now < 0 || now + QUOTE_TTL_MS > Number.MAX_SAFE_INTEGER) throw new Error('invalid commerce quote timestamp');
   const catalog = getCommerceCatalog(dependencies.pricingVersion);
-  const state = await dependencies.repository.readAccount(userId!, now);
+  const state = await measureQuoteStage(context?.timing, 'read_account', () => dependencies.repository.readAccount(userId!, now));
   const pendingItems = buildPendingItems(input.selection, state, catalog.products, BigInt(now));
   const rawTotalCents = pendingItems.reduce((total, item) => total + item.rawCents, 0n);
   const tierTotalCents = pendingItems.reduce((total, item) => total + item.tierCents, 0n);
@@ -459,7 +467,9 @@ export async function createQuote(
       };
     });
     try {
-      promotion = await dependencies.previewPromotion(input.promotionCode, stripeItems, userId!);
+      promotion = context
+        ? await dependencies.previewPromotion(input.promotionCode, stripeItems, userId!, context)
+        : await dependencies.previewPromotion(input.promotionCode, stripeItems, userId!);
     } catch (error) {
       const code = error instanceof PromotionCodeError
         ? error.reason === 'first_order_only' ? 'COMMERCE_PROMOTION_FIRST_ORDER_ONLY' : 'COMMERCE_PROMOTION_INVALID'
@@ -514,7 +524,7 @@ export async function createQuote(
     after: { entitlements: afterEntitlements, effective: afterEffective },
   };
   const promotionSnapshot = promotion ? { ...promotion } : null;
-  const quoteId = await dependencies.repository.insertQuote({
+  const quoteId = await measureQuoteStage(context?.timing, 'insert_quote', () => dependencies.repository.insertQuote({
     userId,
     pricingVersion: catalog.pricingVersion,
     currency: catalog.currency,
@@ -529,7 +539,7 @@ export async function createQuote(
     promotionSnapshot,
     createdAt,
     expiresAt,
-  });
+  }));
 
   return {
     quoteId,

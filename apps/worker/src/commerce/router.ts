@@ -127,6 +127,17 @@ function quoteFailure(request: Request, error: unknown, stage: string): Response
 export function registerCommerceQuoteRoute(app: Hono<any>, options: CommerceQuoteRouteOptions): void {
   app.post('/api/v1/commerce/quotes', async (c) => {
     let failureStage = 'setup';
+    const started = Date.now();
+    let stageStarted = started;
+    let succeeded = false;
+    let hasPromotion = false;
+    const timings: Record<string, number> = {};
+    const timing = (stage: string, elapsedMs: number) => { timings[stage] = elapsedMs; };
+    const advance = (stage: string) => {
+      timing(failureStage, Math.max(0, Date.now() - stageStarted));
+      failureStage = stage;
+      stageStarted = Date.now();
+    };
     try {
       const context = options.setup();
       if (!context) {
@@ -135,17 +146,17 @@ export function registerCommerceQuoteRoute(app: Hono<any>, options: CommerceQuot
       }
       if (context.salesEnabled === false) return fixedError(c.req.raw, 'COMMERCE_UNAVAILABLE', '购买服务暂不可用，请稍后重试', 503);
       const sessions = createSessionService(context.authRepository, context.authConfig, context.runtime);
-      failureStage = 'authentication';
+      advance('authentication');
       const identity = await sessions.authenticate(c.req.raw);
-      failureStage = 'csrf_validation';
+      advance('csrf_validation');
       await assertCsrf(c.req.raw, context.authConfig, 'session', identity, context.runtime.now);
-      failureStage = 'account_profile';
+      advance('account_profile');
       const session = await sessions.me(identity);
       if (session.user.status !== 'ACTIVE' || session.user.permission_level < 1) {
         return fixedError(c.req.raw, 'COMMERCE_ACCOUNT_REQUIRED', '请使用已验证邮箱的正式账号购买', 403);
       }
 
-      failureStage = 'rate_limit';
+      advance('rate_limit');
       const keyDigest = await authRateLimitKey(context.authConfig.rateSecret, 'session', identity.sessionToken);
       const rate = await consumeAuthRateLimit(context.authRepository, [{
         kind: 'window', scope: QUOTE_RATE_LIMIT.scope, keyDigest,
@@ -153,20 +164,25 @@ export function registerCommerceQuoteRoute(app: Hono<any>, options: CommerceQuot
       }], context.runtime.now);
       if (!rate.allowed) return rateLimited(c.req.raw, rate.retryAfter);
 
-      failureStage = 'request_parse';
+      advance('request_parse');
       const parsed = parseQuoteInput(await readAuthJson(c.req.raw, QUOTE_JSON_LIMIT));
-      failureStage = 'quote_creation';
+      advance('quote_creation');
+      hasPromotion = Boolean(parsed.promotionCode);
       const quote = await createQuote({
         userId: session.user.id,
         selection: parsed.selection,
         ...(parsed.promotionCode ? { promotionCode: parsed.promotionCode } : {}),
-      }, context.quoteDependencies);
+      }, context.quoteDependencies, { profile: session.user, timing });
+      succeeded = true;
       return new Response(JSON.stringify(publicQuote(quote)), {
         status: 201,
         headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, no-store' },
       });
     } catch (error) {
       return quoteFailure(c.req.raw, error, failureStage);
+    } finally {
+      timing(failureStage, Math.max(0, Date.now() - stageStarted));
+      console.log(JSON.stringify({ metric: 'commerce.quote.timing', request_id: requestId(c.req.raw), succeeded, has_promotion: hasPromotion, total_ms: Math.max(0, Date.now() - started), stages_ms: timings }));
     }
   });
 }

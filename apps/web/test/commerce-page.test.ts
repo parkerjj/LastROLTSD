@@ -378,6 +378,7 @@ describe('commerce purchase page', () => {
     const code = root.querySelector<HTMLInputElement>('[name="promotion-code"]')!;
     code.value = 'FESTIVAL';
     dispatch(root, code, 'input');
+    click(root, '[data-action="apply-promo"]');
     expect(api.quoteCommerceSelection).not.toHaveBeenCalled();
     click(root, '[data-action="review"]');
     await settle();
@@ -424,6 +425,16 @@ describe('commerce purchase page', () => {
     click(root, '[data-action="review"]');
     await settle();
     expect(api.quoteCommerceSelection).toHaveBeenCalledWith([{ type: 'slot_add', quantity: 1, termDays: 30 }], 'ILOVEKE70');
+  });
+
+  it('does not send a cancelled promotion even when its text remains in the input', async () => {
+    const { root, api } = mount();
+    click(root, '[data-action="fill-promo"]');
+    click(root, '[data-action="apply-promo"]');
+    expect(root.querySelector<HTMLInputElement>('[name="promotion-code"]')?.value).toBe('ILOVEKE70');
+    click(root, '[data-action="review"]');
+    await settle();
+    expect(api.quoteCommerceSelection).toHaveBeenCalledWith([{ type: 'slot_add', quantity: 1, termDays: 30 }], undefined);
   });
 
   it('blocks selections exceeding the combined 1000-item quote limit before requesting a quote', () => {
@@ -498,6 +509,9 @@ describe('commerce purchase page', () => {
 
     click(root, '[data-action="review"]');
     await vi.advanceTimersByTimeAsync(4_000);
+    expect(signal?.aborted).toBe(false);
+    expect(root.querySelector<HTMLButtonElement>('.commerce-summary-cta')?.disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(41_000);
 
     expect(signal?.aborted).toBe(true);
     expect(root.querySelector<HTMLButtonElement>('.commerce-summary-cta')?.disabled).toBe(false);

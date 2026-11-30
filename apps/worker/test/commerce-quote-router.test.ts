@@ -6,7 +6,7 @@ import type { AuthRepository } from '../src/auth/repository';
 import type { AuthIdentity, AuthSessionResponse, AuthRuntime, EnabledAuthConfig } from '../src/auth/types';
 import { registerCommerceQuoteRoute } from '../src/commerce/router';
 import type { QuoteAccountState, QuoteDependencies, QuoteRepository } from '../src/commerce/quotes';
-import { createStripeClient, StripeRequestError } from '../src/commerce/stripe-client';
+import { createStripeClient, StripeRequestError, type StripeClient } from '../src/commerce/stripe-client';
 import { previewPromotion } from '../src/commerce/promotion-preview';
 
 const NOW = 1_800_000_000_000;
@@ -86,6 +86,24 @@ async function postQuote(app: Hono, body: unknown, csrfToken?: string, origin = 
 }
 
 describe('commerce quote route', () => {
+  it('starts promotion lookup while the customer is still resolving, then previews with the resolved customer', async () => {
+    let finishCustomer!: (id: string) => void;
+    const customer = new Promise<string>((resolve) => { finishCustomer = resolve; });
+    const get = vi.fn(async () => ({ data: [{ id: 'promo_test', code: 'HOLIDAY', active: true, promotion: { type: 'coupon', coupon: 'coupon_test' } }] }));
+    const post = vi.fn(async () => ({ currency: 'cny', subtotal: 5000, total: 3500 }));
+    const pending = previewPromotion({
+      promotionCode: 'HOLIDAY',
+      customerId: () => customer,
+      items: [{ productKey: 'slots', productId: 'prod_slots', description: 'Slot', rawUnitAmountCents: 5000, tierUnitAmountCents: 5000, durationMs: '2592000000', quantity: 1 }],
+    }, { get, post } as unknown as StripeClient);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(post).not.toHaveBeenCalled();
+    finishCustomer('cus_test');
+    await expect(pending).resolves.toMatchObject({ totalCents: 3500, discountCents: 1500 });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith('/invoices/create_preview', expect.objectContaining({ customer: 'cus_test', discounts: [{ promotion_code: 'promo_test' }] }));
+  });
+
   it('maps setup failures to a fixed unavailable response', async () => {
     const app = new Hono();
     registerCommerceQuoteRoute(app, { setup: () => { throw new Error('private database setup failure'); } });
