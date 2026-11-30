@@ -85,9 +85,11 @@ export function makeFakeRepository(): FakeRepository {
     },
     async updateInstanceReport(instanceId, r, licenseExpiresAt, _buildId, _ipHash, _uaHash, now) {
       const instance = instances.get(instanceId);
-      if (instance) Object.assign(instance, {
+      if (!instance || instance.state !== 'ACTIVE' || instance.aid !== r.aid || instance.cid !== r.cid || instance.nid !== r.nid) return false;
+      Object.assign(instance, {
         char_name: r.char_name, map_name: r.map_name, last_heartbeat_at: now, license_expires_at: licenseExpiresAt,
       });
+      return true;
     },
     async activateInstance(instanceId, mode, featuresJson, buildId, _ipHash, _uaHash, licenseExpiresAt, now) {
       const instance = instances.get(instanceId);
@@ -101,7 +103,8 @@ export function makeFakeRepository(): FakeRepository {
     },
     async markKicked(instanceId, kickedBy, now, reason) {
       const instance = instances.get(instanceId);
-      if (instance) Object.assign(instance, { state: 'KICKED', kicked_at: now, kicked_by_instance_id: kickedBy, kick_reason: reason, updated_at: now });
+      if (!instance || (reason === 'quota_shrunk' && (instance.state !== 'ACTIVE' || (instance.started_at ?? 0) > now))) return;
+      Object.assign(instance, { state: 'KICKED', kicked_at: now, kicked_by_instance_id: kickedBy, kick_reason: reason, updated_at: now });
     },
     async markStopped(instanceId, now) {
       const instance = instances.get(instanceId);

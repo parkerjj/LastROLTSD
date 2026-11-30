@@ -1,5 +1,5 @@
 import type { AuthSessionResponse } from '../auth/types';
-import type { CommerceRepository, CommerceTransaction } from './repository';
+import type { MysqlDatabase } from '../db/mysql-client';
 import { assertCommerceId } from './repository';
 import type { StripeClient } from './stripe-client';
 
@@ -11,7 +11,7 @@ export interface CommerceCustomer {
 }
 
 export interface CommerceCustomerDependencies {
-  repository: CommerceRepository;
+  database: Pick<MysqlDatabase, 'first' | 'run'>;
   stripe: StripeClient;
   stripeAccountId: string;
   livemode: boolean;
@@ -49,8 +49,8 @@ function readCustomer(row: CustomerRow, expectedUserId: string, stripeAccountId:
   return customer;
 }
 
-async function findCustomer(tx: CommerceTransaction, userId: string, stripeAccountId: string, livemode: boolean): Promise<CommerceCustomer | null> {
-  const row = await tx.first<CustomerRow>(
+async function findCustomer(database: Pick<MysqlDatabase, 'first'>, userId: string, stripeAccountId: string, livemode: boolean): Promise<CommerceCustomer | null> {
+  const row = await database.first<CustomerRow>(
     `SELECT user_id, stripe_account_id, stripe_livemode, stripe_customer_id
        FROM commerce_customers
       WHERE user_id = ? AND stripe_account_id = ? AND stripe_livemode = ?
@@ -73,10 +73,7 @@ export async function ensureCommerceCustomer(
   const now = dependencies.now();
   if (!Number.isSafeInteger(now) || now < 0) throw new RangeError('invalid commerce customer timestamp');
 
-  const existing = await dependencies.repository.transaction(async (tx) => {
-    if (!(await tx.lockUser(userId))) throw new CommerceCustomerError();
-    return findCustomer(tx, userId, stripeAccountId, dependencies.livemode);
-  });
+  const existing = await findCustomer(dependencies.database, userId, stripeAccountId, dependencies.livemode);
   if (existing) return existing;
 
   const stripeCustomer = await dependencies.stripe.post<{ id?: unknown }>('/customers', {
@@ -88,16 +85,13 @@ export async function ensureCommerceCustomer(
   });
   if (typeof stripeCustomer.id !== 'string' || !/^cus_[A-Za-z0-9]+$/u.test(stripeCustomer.id)) throw new CommerceCustomerError();
 
-  return dependencies.repository.transaction(async (tx) => {
-    if (!(await tx.lockUser(userId))) throw new CommerceCustomerError();
-    await tx.run(
-      `INSERT IGNORE INTO commerce_customers
-         (user_id, stripe_account_id, stripe_livemode, stripe_customer_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [userId, stripeAccountId, dependencies.livemode ? 1 : 0, stripeCustomer.id, now, now],
-    );
-    const persisted = await findCustomer(tx, userId, stripeAccountId, dependencies.livemode);
-    if (!persisted) throw new CommerceCustomerError();
-    return persisted;
-  });
+  await dependencies.database.run(
+    `INSERT IGNORE INTO commerce_customers
+       (user_id, stripe_account_id, stripe_livemode, stripe_customer_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [userId, stripeAccountId, dependencies.livemode ? 1 : 0, stripeCustomer.id, now, now],
+  );
+  const persisted = await findCustomer(dependencies.database, userId, stripeAccountId, dependencies.livemode);
+  if (!persisted) throw new CommerceCustomerError();
+  return persisted;
 }

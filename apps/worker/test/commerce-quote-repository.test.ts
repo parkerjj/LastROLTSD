@@ -53,7 +53,7 @@ class QuoteDatabase implements MysqlDatabase {
 }
 
 describe('commerce quote repository', () => {
-  it('normalizes slot rows under the account lock and reads only active entitlement rows', async () => {
+  it('reads already-normalized entitlements without waiting for account or slot locks', async () => {
     const database = new QuoteDatabase();
     const repository = createQuoteRepository(database);
     const state = await repository.readAccount('42', NOW);
@@ -64,7 +64,8 @@ describe('commerce quote repository', () => {
     expect(state.entitlements.find((row) => row.id === '202')?.quantity).toBe(-1);
     expect(state.effective).toMatchObject({ slots: 1 });
     expect(state.effective.modules.has('standalone')).toBe(true);
-    expect(database.firstCalls.some((call) => call.sql.includes('SELECT id FROM auth_users') && call.sql.includes('FOR UPDATE'))).toBe(true);
+    expect([...database.firstCalls, ...database.allCalls].some((call) => call.sql.includes('FOR UPDATE'))).toBe(false);
+    expect(database.runCalls).toHaveLength(0);
     const rowsQuery = database.allCalls.find((call) => call.sql.includes('SELECT id, resource, quantity, starts_at, expires_at, source, source_ref'));
     expect(rowsQuery?.sql).toContain('starts_at <= ? AND expires_at > ? AND revoked_at IS NULL');
     expect(rowsQuery?.values).toEqual(['42', NOW, NOW]);
@@ -82,6 +83,7 @@ describe('commerce quote repository', () => {
     };
 
     await expect(repository.insertQuote(record)).resolves.toBe('501');
+    expect(database.firstCalls.some((call) => call.sql.includes('FROM auth_users'))).toBe(false);
     const insert = database.runCalls[0]!;
     expect(insert.sql).toContain('INSERT INTO commerce_quotes');
     expect(insert.values).toEqual([

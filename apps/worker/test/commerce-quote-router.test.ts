@@ -28,7 +28,6 @@ async function setup(options: {
   readAccount?: () => Promise<QuoteAccountState>;
   rateAllowed?: boolean;
   previewPromotion?: QuoteDependencies['previewPromotion'];
-  validateStripeConfiguration?: QuoteDependencies['validateStripeConfiguration'];
   salesEnabled?: boolean;
 } = {}) {
   const sessionDigest = await digestToken(SESSION_TOKEN);
@@ -60,7 +59,6 @@ async function setup(options: {
     pricingVersion: 'ke-commerce-test-v1',
     now: () => NOW,
     productIds: { slots: 'prod_slots', 'module:standalone': 'prod_offline' },
-    ...(options.validateStripeConfiguration ? { validateStripeConfiguration: options.validateStripeConfiguration } : {}),
     ...(options.previewPromotion ? { previewPromotion: options.previewPromotion } : {}),
   };
   const runtime: AuthRuntime = { now: () => NOW, fetch: globalThis.fetch };
@@ -120,12 +118,13 @@ describe('commerce quote route', () => {
 
   it('logs only safe Stripe preflight diagnostics when quote creation is unavailable', async () => {
     const fixture = await setup({
-      validateStripeConfiguration: async () => { throw new StripeRequestError(403, 'permission_denied'); },
+      previewPromotion: async () => { throw new StripeRequestError(403, 'permission_denied'); },
     });
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       const response = await postQuote(fixture.app, {
         selection: [{ type: 'slot_add', quantity: 1, term_days: 30 }],
+        promotion_code: 'HOLIDAY',
       }, fixture.csrfToken);
 
       expect(response.status).toBe(503);

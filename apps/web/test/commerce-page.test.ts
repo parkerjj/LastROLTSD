@@ -483,6 +483,27 @@ describe('commerce purchase page', () => {
     expect(root.querySelector<HTMLButtonElement>('[data-action="review"]')?.disabled).toBe(false);
   });
 
+  it('unblocks the quote button and shows the timeout beside it when no response arrives', async () => {
+    vi.useFakeTimers();
+    const { root, api } = mount();
+    let signal: AbortSignal | undefined;
+    const { quoteCommerceSelection } = createCommerceApi({
+      sessionRequest: (_path, _method, _body, _headers, requestSignal) => {
+        signal = requestSignal;
+        return new Promise(() => {});
+      },
+      sessionRead: vi.fn(),
+    });
+    vi.mocked(api.quoteCommerceSelection).mockImplementationOnce(quoteCommerceSelection);
+
+    click(root, '[data-action="review"]');
+    await vi.advanceTimersByTimeAsync(4_000);
+
+    expect(signal?.aborted).toBe(true);
+    expect(root.querySelector<HTMLButtonElement>('.commerce-summary-cta')?.disabled).toBe(false);
+    expect(root.querySelector('.commerce-summary .commerce-error')?.textContent).toContain('获取报价超时');
+  });
+
   it('creates the immutable order only after review and navigates to Stripe', async () => {
     const { root, api } = mount();
     click(root, '[data-action="review"]');

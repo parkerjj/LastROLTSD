@@ -67,7 +67,7 @@ export interface AuthApiClient {
   deleteAvatar(): Promise<AuthUserResponse>;
   getAvatar(userId: string, version: number): Promise<Blob>;
   /** 账号命名空间之外的登录写请求（如留言板）：自动附带会话 CSRF，401/CSRF 失效会广播会话失败 */
-  sessionRequest<T>(path: string, method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', body?: unknown, headers?: HeadersInit): Promise<T>;
+  sessionRequest<T>(path: string, method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', body?: unknown, headers?: HeadersInit, signal?: AbortSignal): Promise<T>;
   /** 账号命名空间之外的会话读取：不需要 CSRF，401 会广播会话失败 */
   sessionRead<T>(path: string): Promise<T>;
   setSessionCsrf(token: string): void;
@@ -204,8 +204,8 @@ export class AuthApi implements AuthApiClient {
     return response.blob();
   }
 
-  async sessionRequest<T>(path: string, method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', body?: unknown, extraHeaders?: HeadersInit): Promise<T> {
-    const response = await this.write(path, method, body, 'session', true, extraHeaders);
+  async sessionRequest<T>(path: string, method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', body?: unknown, extraHeaders?: HeadersInit, signal?: AbortSignal): Promise<T> {
+    const response = await this.write(path, method, body, 'session', true, extraHeaders, signal);
     return this.readJson<T>(response);
   }
 
@@ -287,15 +287,18 @@ export class AuthApi implements AuthApiClient {
     mode: 'anonymous' | 'session',
     reportSessionFailure = true,
     extraHeaders?: HeadersInit,
+    signal?: AbortSignal,
   ): Promise<Response> {
     const headers = new Headers(extraHeaders);
     if (body !== undefined) headers.set('content-type', 'application/json');
     for (const [name, value] of Object.entries(await readDeviceHeaders())) headers.set(name, value);
+    if (signal?.aborted) throw signal.reason;
     const init: RequestInit = {
       method,
       headers,
       credentials: 'same-origin',
       cache: ACCOUNT_CACHE,
+      ...(signal ? { signal } : {}),
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     };
 

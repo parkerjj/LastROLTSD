@@ -453,7 +453,7 @@ describe('commerce order repository', () => {
     }
   });
 
-  it('persists quote line items, amount snapshots and idempotency digest in one owner-locked transaction', async () => {
+  it('persists order snapshots and idempotency digest without locking the account', async () => {
     const database = new OrderDatabase();
     database.quoteRow = validQuoteRow();
     const repository = createOrderRepository(database);
@@ -465,7 +465,7 @@ describe('commerce order repository', () => {
       siteOrigin: 'https://ltsd.ro', now: NOW,
     });
 
-    expect(database.firstCalls.some((call) => call.sql.includes('FROM auth_users') && call.sql.includes('FOR UPDATE'))).toBe(true);
+    expect(database.firstCalls.some((call) => call.sql.includes('FOR UPDATE'))).toBe(false);
     expect(database.runCalls.some((call) => call.sql.includes('INSERT INTO commerce_orders') && call.values.includes('b'.repeat(64)))).toBe(true);
     expect(database.runCalls.some((call) => call.sql.includes('INSERT INTO commerce_order_items') && call.values.includes('5000'))).toBe(true);
     const orderInsert = database.runCalls.find((call) => call.sql.includes('INSERT INTO commerce_orders'))!;
