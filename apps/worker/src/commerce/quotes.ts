@@ -103,7 +103,7 @@ export interface QuotePersistenceRecord {
 }
 
 export interface QuoteRepository {
-  readAccount(userId: string, now: number): Promise<QuoteAccountState>;
+  readAccount(userId: string, now: number, timing?: QuoteTiming): Promise<QuoteAccountState>;
   insertQuote(record: QuotePersistenceRecord): Promise<string>;
 }
 
@@ -443,7 +443,9 @@ export async function createQuote(
   const now = dependencies.now();
   if (!Number.isSafeInteger(now) || now < 0 || now + QUOTE_TTL_MS > Number.MAX_SAFE_INTEGER) throw new Error('invalid commerce quote timestamp');
   const catalog = getCommerceCatalog(dependencies.pricingVersion);
-  const state = await measureQuoteStage(context?.timing, 'read_account', () => dependencies.repository.readAccount(userId!, now));
+  const state = await measureQuoteStage(context?.timing, 'read_account', () => context?.timing
+    ? dependencies.repository.readAccount(userId!, now, context.timing)
+    : dependencies.repository.readAccount(userId!, now));
   const pendingItems = buildPendingItems(input.selection, state, catalog.products, BigInt(now));
   const rawTotalCents = pendingItems.reduce((total, item) => total + item.rawCents, 0n);
   const tierTotalCents = pendingItems.reduce((total, item) => total + item.tierCents, 0n);

@@ -132,7 +132,7 @@ export async function previewPromotion(
 
   // The lookup does not depend on the customer. Resolve both concurrently; customer-specific
   // eligibility and the authoritative invoice preview still run after both finish.
-  const [response, customerValue] = await Promise.all([
+  const [lookup, customerResult] = await Promise.allSettled([
     measureQuoteStage(input.timing, 'stripe_promotion_lookup', () => stripe.get<{ data?: StripePromotionCode[] }>('/promotion_codes', {
       active: true,
       code: promotionCode,
@@ -140,7 +140,12 @@ export async function previewPromotion(
     })),
     typeof customerSource === 'string' ? Promise.resolve(customerSource) : Promise.resolve().then(customerSource),
   ]);
-  const customer = customerValue.trim();
+  // Await both operations, including failures, so no customer write or timing is left
+  // running after the request returns. Prefer the account/customer failure as before.
+  if (customerResult.status === 'rejected') throw customerResult.reason;
+  if (lookup.status === 'rejected') throw lookup.reason;
+  const response = lookup.value;
+  const customer = customerResult.value.trim();
   if (!/^cus_[A-Za-z0-9]+$/u.test(customer)) throw new PromotionCodeError();
   const promotion = selectPromotion(Array.isArray(response.data) ? response.data : [], promotionCode, customer);
   // Keep the exact grouping key that the eventual Checkout must use; this keeps Stripe's discount rounding identical.
