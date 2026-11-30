@@ -2,6 +2,8 @@ import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 import { mountClientPage } from '../src/client-page';
 
+const ANDROID_FALLBACK_URL = 'https://client.ltsd.ro/native/1.1056.261130/LRO-Client-1.1056.261130-android-arm64.apk';
+
 function mountInJsdom(fetchImpl?: typeof fetch) {
   const dom = new JSDOM('<main id="app"></main>');
   const previousDocument = globalThis.document;
@@ -43,7 +45,7 @@ describe('client page', () => {
 
     try {
       expect(root.querySelector('h1')?.textContent).toBe('进阶客户端');
-      expect(root.querySelectorAll('.native-platform-card')).toHaveLength(3);
+      expect(root.querySelectorAll('.native-platform-card')).toHaveLength(4);
       expect(root.querySelectorAll('.native-capability')).toHaveLength(4);
       expect(root.querySelectorAll('.compare-table tbody tr')).toHaveLength(15);
       expect(root.querySelector('#issues-title')).toBeNull();
@@ -65,6 +67,12 @@ describe('client page', () => {
       expect(windowsLinks.every((link) => link.getAttribute('href')?.endsWith('-windows-x64-setup.exe'))).toBe(true);
       expect(root.querySelector('a[data-native-asset="darwin-universal"]')?.getAttribute('href')).toContain('-macos-universal.dmg');
       expect(root.querySelectorAll('a[data-native-asset^="linux-"]')).toHaveLength(4);
+      const androidEntry = root.querySelector('.client-hero a[href="#download-android"]');
+      expect(androidEntry?.textContent).toContain('Android 下载');
+      const androidCard = root.querySelector('.native-download-grid > #download-android');
+      expect(androidCard?.querySelector('a[data-android-asset]')?.getAttribute('href')).toBe(ANDROID_FALLBACK_URL);
+      expect(androidCard?.querySelector('[data-android-version]')?.textContent).toBe('v1.1056.261130');
+      expect(androidCard?.querySelector('[data-android-size]')?.textContent).toBe('42.3 MB');
       expect(root.querySelector('.client-app-identity img')?.getAttribute('src')).toBe('/brand/LRO-Native.png');
       expect(root.querySelector('.qq-copy')?.getAttribute('data-copy')).toBe('725955796');
 
@@ -96,7 +104,7 @@ describe('client page', () => {
     }
   });
 
-  it('updates Native versions, download URLs and file sizes from official manifests', async () => {
+  it('updates desktop downloads when the Android manifest is unavailable', async () => {
     const version = '1.2000.000000';
     const windowsUrl = `https://client.ltsd.ro/native/${version}/windows.exe`;
     const linuxUrl = `https://client.ltsd.ro/native/${version}/linux.deb`;
@@ -114,6 +122,9 @@ describe('client page', () => {
       },
     };
     const fetchMock = vi.fn().mockImplementation((input) => {
+      if (String(input) === '/api/v1/native/android') {
+        return Promise.resolve(new Response(null, { status: 502 }));
+      }
       const payload = String(input).endsWith('/linux') ? linux : latest;
       return Promise.resolve(new Response(JSON.stringify(payload), {
         status: 200,
@@ -128,8 +139,30 @@ describe('client page', () => {
       expect(root.querySelector('[data-native-size="windows-x86_64"]')?.textContent).toBe('30.0 MB');
       expect(root.querySelector('a[data-native-asset="linux-x86_64-deb"]')?.getAttribute('href')).toBe(linuxUrl);
       expect(root.querySelector('[data-native-size="linux-x86_64-deb"]')?.textContent).toBe('40.0 MB');
+      expect(root.querySelector('a[data-android-asset]')?.getAttribute('href')).toBe(ANDROID_FALLBACK_URL);
+      expect(root.querySelector('[data-android-version]')?.textContent).toBe('v1.1056.261130');
+      expect(root.querySelector('[data-android-size]')?.textContent).toBe('42.3 MB');
       expect(fetchMock).toHaveBeenCalledWith('/api/v1/native/latest', expect.objectContaining({ headers: expect.any(Object) }));
       expect(fetchMock).toHaveBeenCalledWith('/api/v1/native/linux', expect.objectContaining({ headers: expect.any(Object) }));
+    } finally {
+      restore();
+    }
+  });
+
+  it('updates the Android version, APK and size when desktop manifests are unavailable', async () => {
+    const url = 'https://client.ltsd.ro/native/1.1060.261201/LRO-Client-1.1060.261201-android-arm64.apk';
+    const fetchMock = vi.fn().mockImplementation((input) => {
+      if (String(input) === '/api/v1/native/android') {
+        return Promise.resolve(Response.json({ version: '1.1060.261201', url, size: 43_825_000 }));
+      }
+      return Promise.resolve(new Response(null, { status: 502 }));
+    });
+    const { root, restore } = mountInJsdom(fetchMock);
+
+    try {
+      await vi.waitFor(() => expect(root.querySelector('[data-android-version]')?.textContent).toBe('v1.1060.261201'));
+      expect(root.querySelector('a[data-android-asset]')?.getAttribute('href')).toBe(url);
+      expect(root.querySelector('[data-android-size]')?.textContent).toBe('43.8 MB');
     } finally {
       restore();
     }

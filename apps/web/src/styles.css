@@ -4538,6 +4538,10 @@ mark {
   border-color: #ce5847;
 }
 
+.client-android-download {
+  margin: 0 0 20px;
+}
+
 .download-button.is-pending {
   color: #d8cfae;
   background: rgba(198, 148, 69, .14);
@@ -4573,8 +4577,12 @@ mark {
 
 .native-download-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 18px;
+}
+
+#download-android {
+  scroll-margin-top: 180px;
 }
 
 .native-platform-card {
@@ -4611,9 +4619,13 @@ mark {
 
 .native-platform-header p {
   margin: 0;
-  color: #7a867d;
-  font-size: .68rem;
+  color: var(--paper-soft);
+  font-size: .75rem;
   line-height: 1.5;
+}
+
+.native-platform-abi {
+  white-space: nowrap;
 }
 
 .native-platform-description {
@@ -4634,8 +4646,9 @@ mark {
   justify-content: space-between;
   gap: 12px;
   margin-top: 11px;
-  color: #7c877f;
-  font-size: .65rem;
+  color: var(--paper-soft);
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
   line-height: 1.5;
 }
 
@@ -4719,6 +4732,12 @@ mark {
 .native-download-note code {
   color: #7b4c22;
   overflow-wrap: anywhere;
+}
+
+.native-download-note a {
+  display: inline-block;
+  color: var(--red-dark);
+  text-decoration: underline;
 }
 
 .native-capabilities {
@@ -4961,13 +4980,21 @@ mark {
   }
 
   .native-download-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #download-android {
+    scroll-margin-top: 150px;
   }
 }
 
 @media (max-width: 760px) {
   .client-hero {
     padding: 44px 0 40px;
+  }
+
+  .native-download-grid {
+    grid-template-columns: 1fr;
   }
 
   .native-capabilities {

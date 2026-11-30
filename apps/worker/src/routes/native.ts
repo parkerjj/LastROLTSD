@@ -4,6 +4,7 @@ import { logRequestError } from '../middleware/errors';
 const NATIVE_MANIFEST_URLS = {
   latest: 'https://client.ltsd.ro/native/latest.json',
   linux: 'https://client.ltsd.ro/native/linux.json',
+  android: 'https://client.ltsd.ro/native/android.json',
 } as const;
 
 type NativeManifestKind = keyof typeof NATIVE_MANIFEST_URLS;
@@ -56,4 +57,5 @@ async function nativeManifestResponse(request: Request, kind: NativeManifestKind
 export function registerNativeRoutes(app: Hono<any>): void {
   app.get('/api/v1/native/latest', (c) => nativeManifestResponse(c.req.raw, 'latest'));
   app.get('/api/v1/native/linux', (c) => nativeManifestResponse(c.req.raw, 'linux'));
+  app.get('/api/v1/native/android', (c) => nativeManifestResponse(c.req.raw, 'android'));
 }
