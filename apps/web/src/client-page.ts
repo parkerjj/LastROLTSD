@@ -11,6 +11,8 @@ import { copyText } from "./clipboard";
 const NATIVE_VERSION = "1.1035.261121";
 const NATIVE_LATEST_URL = "/api/v1/native/latest";
 const NATIVE_LINUX_URL = "/api/v1/native/linux";
+const NATIVE_ANDROID_URL = "/api/v1/native/android";
+const ANDROID_FALLBACK_VERSION = "1.1056.261130";
 
 interface NativeAsset {
   url: string;
@@ -23,10 +25,14 @@ interface NativeManifest {
   platforms?: Record<string, NativeAsset>;
 }
 
+interface AndroidManifest extends NativeAsset {
+  version: string;
+}
+
 const NATIVE_CAPABILITIES = [
   {
-    title: "独立原生窗口",
-    body: "下载、安装、启动即可进入游戏，不需要浏览器、开发者开关或命令行。每个窗口都能独立登录账号。",
+    title: "独立安装运行",
+    body: "下载并安装后即可启动游戏。桌面版支持在多个窗口分别登录账号。",
   },
   {
     title: "三服与两种连接模式",
@@ -34,11 +40,11 @@ const NATIVE_CAPABILITIES = [
   },
   {
     title: "本地账号与资源缓存",
-    body: "常用账号保存在本机，可按服务器 profile 管理；游戏资源缓存可在不同原生窗口之间复用。",
+    body: "常用账号保存在本机，可按服务器 profile 管理。桌面版的游戏资源缓存可在不同窗口之间复用。",
   },
   {
     title: "签名自动更新",
-    body: "启动时自动检查新版本，运行期间每六小时再检查。更新包通过签名校验后，由你确认安装并重启。",
+    body: "桌面版启动时自动检查新版本，运行期间每六小时再检查。更新包通过签名校验后，由你确认安装并重启。",
   },
 ] as const;
 
@@ -51,7 +57,7 @@ const COMPARE_ROWS = [
   {
     feature: "整体架构",
     oldClient: "十年前的祖传代码",
-    newClient: "Tauri 原生桌面架构，独立窗口运行，无需浏览器安装环境",
+    newClient: "Tauri 原生架构，支持 Windows、macOS、Linux 和 Android 独立运行",
     isNew: true,
   },
   {
@@ -93,7 +99,7 @@ const COMPARE_ROWS = [
   {
     feature: "多开限制",
     oldClient: "登录角色数量有限制",
-    newClient: "去除登录数量限制",
+    newClient: "桌面版去除登录数量限制",
     isNew: true,
   },
   {
@@ -163,19 +169,21 @@ export function mountClientPage(root: HTMLElement): void {
     <main class="client-main page-width">
       <section class="client-hero" aria-labelledby="client-page-title">
         <div class="client-hero-copy">
-          <p class="eyebrow">LRO 进阶客户端 / NATIVE DESKTOP</p>
+          <p class="eyebrow">LRO 进阶客户端 / NATIVE CLIENT</p>
           <h1 id="client-page-title">进阶<span>客户端</span></h1>
-          <p class="client-hero-subtitle">LRO 进阶客户端原生桌面版。下载并安装后即可直接登录三转、二转和 App 服，支持多窗口、本地账号管理、资源缓存与签名自动更新，无需浏览器或开发者设置。</p>
+          <p class="client-hero-subtitle">安装 LRO 进阶客户端后即可登录三转、二转和 App 服。桌面版支持多窗口、本地账号管理和资源缓存，Android 版适配手机触控。</p>
+          <a class="download-button client-android-download" href="#download-android"><i class="ph ph-android-logo" aria-hidden="true"></i>Android 下载</a>
           <div class="client-hero-meta">
             <span class="meta-chip"><i class="ph ph-windows-logo" aria-hidden="true"></i>Windows</span>
             <span class="meta-chip"><i class="ph ph-apple-logo" aria-hidden="true"></i>macOS</span>
             <span class="meta-chip"><i class="ph ph-linux-logo" aria-hidden="true"></i>Linux</span>
+            <span class="meta-chip"><i class="ph ph-android-logo" aria-hidden="true"></i>Android</span>
             <span class="meta-chip"><i class="ph ph-git-fork" aria-hidden="true"></i>完全开源</span>
           </div>
         </div>
-        <aside class="client-download-card" aria-label="Native 客户端下载">
+        <aside class="client-download-card" aria-label="Native 桌面客户端下载">
           <div class="client-app-identity"><img src="/brand/LRO-Native.png" alt="LRO 进阶客户端图标" width="58" height="58" /><span>LRO 进阶客户端<small>原生桌面版</small></span></div>
-          <span class="download-kicker">当前 NATIVE 版本</span>
+          <span class="download-kicker">当前桌面版版本</span>
           <div class="download-version"><strong data-native-version>v${NATIVE_VERSION}</strong><span class="beta-tag">NATIVE</span></div>
           <p class="download-desc">独立安装包，启动后自动检查更新。Windows 使用当前用户 NSIS 安装，不需要管理员级手动配置。</p>
           <a class="download-button" href="https://client.ltsd.ro/native/${NATIVE_VERSION}/LRO-Client-${NATIVE_VERSION}-windows-x64-setup.exe" data-native-asset="windows-x86_64"><i class="ph ph-download-simple" aria-hidden="true"></i>下载 Windows 版</a>
@@ -186,7 +194,7 @@ export function mountClientPage(root: HTMLElement): void {
 
       <section class="site-notice client-requirements" aria-label="环境要求">
         <span class="notice-badge">运行环境</span>
-        <div class="notice-body"><p>支持 <strong>Windows x64</strong>、<strong>macOS Universal</strong> 与 <strong>Linux x86_64 / aarch64</strong>。Windows 需要 WebView2；macOS 同时支持 Apple 芯片和 Intel Mac；Linux 提供 DEB 与 RPM 安装包。</p></div>
+        <div class="notice-body"><p>支持 <strong>Windows x64</strong>、<strong>macOS Universal</strong>、<strong>Linux x86_64 / aarch64</strong> 与 <strong>Android 8.0+（ARM64）</strong>。Windows 需要 WebView2，macOS 同时支持 Apple 芯片和 Intel Mac，Linux 提供 DEB 与 RPM 安装包。</p></div>
       </section>
 
       <section class="client-section native-download-section" id="download" aria-labelledby="download-title">
@@ -217,14 +225,21 @@ export function mountClientPage(root: HTMLElement): void {
               <a class="native-download-link" href="https://client.ltsd.ro/native/${NATIVE_VERSION}/LRO-Client-${NATIVE_VERSION}-linux-aarch64.rpm" data-native-asset="linux-aarch64-rpm"><span>ARM64 · RPM</span><small data-native-size="linux-aarch64-rpm">31.7 MB</small></a>
             </div>
           </article>
+          <article class="native-platform-card" id="download-android" tabindex="-1" aria-labelledby="download-android-title">
+            <header class="native-platform-header"><i class="ph ph-android-logo" aria-hidden="true"></i><div><h3 id="download-android-title">Android</h3><p>Android 8.0+ · <span class="native-platform-abi">ARM64（arm64-v8a）</span></p></div></header>
+            <p class="native-platform-description">LRO 进阶客户端 Android 版适配手机触控，默认提供虚拟摇杆，也支持点地移动、双指缩放和旋转视角。客户端会自动检查新版本，也可以在登录页手动检查。更新包下载并通过签名校验后，由 Android 系统提示确认安装。</p>
+            <a class="download-button" href="https://client.ltsd.ro/native/${ANDROID_FALLBACK_VERSION}/LRO-Client-${ANDROID_FALLBACK_VERSION}-android-arm64.apk" data-android-asset><i class="ph ph-download-simple" aria-hidden="true"></i>下载 Android 版（APK）</a>
+            <div class="native-platform-foot"><span>正式版 <strong data-android-version>v${ANDROID_FALLBACK_VERSION}</strong></span><span data-android-size>42.3 MB</span></div>
+          </article>
         </div>
-        <p class="native-download-note"><i class="ph ph-shield-check" aria-hidden="true"></i><span>页面版本：<strong data-native-version>v${NATIVE_VERSION}</strong>。安装包来自 <code>client.ltsd.ro/native/</code>，客户端更新会验证 Tauri 签名与版本。</span></p>
+        <p class="native-download-note"><i class="ph ph-device-mobile" aria-hidden="true"></i><span><strong>安装 Android 正式版时</strong>，请在手机上打开下载的 APK，按系统提示安装。如果装过早期调试包，首次切换到正式版需先卸载调试包。卸载会清除该包内保存的快捷登录资料。<a href="https://github.com/parkerjj/LROBrowser/releases/tag/android-1.1056.261130">查看 GitHub 首发发布页</a></span></p>
+        <p class="native-download-note"><i class="ph ph-shield-check" aria-hidden="true"></i><span>当前桌面版为 <strong data-native-version>v${NATIVE_VERSION}</strong>。安装包来自 <code>client.ltsd.ro/native/</code>，客户端更新会验证 Tauri 签名与版本。</span></p>
       </section>
 
       <section class="client-section" aria-labelledby="native-title">
         <div class="section-heading">
           <div><p class="eyebrow">NATIVE BY DESIGN</p><h2 id="native-title">打开客户端，剩下的交给它</h2></div>
-          <p>保留进阶客户端的玩法与体验，把安装、运行和更新收回到一个独立桌面程序中。</p>
+          <p>Windows、macOS、Linux 和 Android 版均可独立安装、运行和更新。</p>
         </div>
         <div class="native-capabilities">${nativeCapabilitiesMarkup()}</div>
       </section>
@@ -279,6 +294,7 @@ export function mountClientPage(root: HTMLElement): void {
   });
 
   refreshNativeReleases(root);
+  void refreshAndroidRelease(root);
 }
 
 function isNativeAsset(value: unknown): value is NativeAsset {
@@ -328,4 +344,31 @@ function refreshNativeReleases(root: HTMLElement): void {
       // 清单不可用时不阻断下载，继续显示当前快照。
     }
   })();
+}
+
+/** Android 有独立的版本号与发布清单。 */
+async function refreshAndroidRelease(root: HTMLElement): Promise<void> {
+  try {
+    const response = await fetch(NATIVE_ANDROID_URL, { headers: { accept: "application/json" } });
+    if (!response.ok) return;
+
+    const manifest = (await response.json()) as AndroidManifest | null;
+    if (!isNativeAsset(manifest) || typeof manifest.version !== "string" || !manifest.version) return;
+
+    const size = nativeSize(manifest.size);
+    const apkUrl = new URL(manifest.url);
+    const [, directory, version] = apkUrl.pathname.split("/");
+    if (!size || directory !== "native" || version !== manifest.version || !apkUrl.pathname.endsWith(".apk")) return;
+
+    const link = root.querySelector<HTMLAnchorElement>("[data-android-asset]");
+    const versionLabel = root.querySelector<HTMLElement>("[data-android-version]");
+    const sizeLabel = root.querySelector<HTMLElement>("[data-android-size]");
+    if (!link || !versionLabel || !sizeLabel) return;
+
+    link.href = apkUrl.href;
+    versionLabel.textContent = `v${manifest.version}`;
+    sizeLabel.textContent = size;
+  } catch {
+    // 清单不可用时保留首发 APK 及其版本和大小。
+  }
 }
