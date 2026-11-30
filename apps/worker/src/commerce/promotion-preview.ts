@@ -2,6 +2,7 @@ import type { StripeClient } from './stripe-client';
 import { StripeRequestError, type StripeForm } from './stripe-client';
 import { groupStripeCommerceLines, MAX_STRIPE_CHECKOUT_LINE_ITEMS } from './line-items';
 import type { CommerceProductKey } from '@lastroweb/commerce';
+import { measureQuoteStage, type QuoteTiming } from './diagnostics';
 
 export interface StripePreviewItem {
   productKey: CommerceProductKey;
@@ -95,15 +96,16 @@ function selectPromotion(codes: readonly StripePromotionCode[], requestedCode: s
 
 export async function previewPromotion(
   input: {
-    customerId: string;
+    customerId: string | (() => Promise<string>);
+    timing?: QuoteTiming;
     items: readonly StripePreviewItem[];
     promotionCode: string;
   },
   stripe: StripeClient,
 ): Promise<PromotionPreview> {
-  const customer = input.customerId.trim();
+  const customerSource = input.customerId;
   const promotionCode = input.promotionCode.trim();
-  if (!/^cus_[A-Za-z0-9]+$/u.test(customer) || promotionCode.length < 1 || promotionCode.length > 100 || input.items.length < 1 || input.items.length > 1000) {
+  if ((typeof customerSource === 'string' && !/^cus_[A-Za-z0-9]+$/u.test(customerSource.trim())) || promotionCode.length < 1 || promotionCode.length > 100 || input.items.length < 1 || input.items.length > 1000) {
     throw new PromotionCodeError();
   }
   let expectedSubtotalCents = 0n;
@@ -128,11 +130,23 @@ export async function previewPromotion(
   }
   if (groupedItems.length > MAX_STRIPE_CHECKOUT_LINE_ITEMS) throw new PromotionCodeError();
 
-  const response = await stripe.get<{ data?: StripePromotionCode[] }>('/promotion_codes', {
-    active: true,
-    code: promotionCode,
-    limit: 100,
-  });
+  // The lookup does not depend on the customer. Resolve both concurrently; customer-specific
+  // eligibility and the authoritative invoice preview still run after both finish.
+  const [lookup, customerResult] = await Promise.allSettled([
+    measureQuoteStage(input.timing, 'stripe_promotion_lookup', () => stripe.get<{ data?: StripePromotionCode[] }>('/promotion_codes', {
+      active: true,
+      code: promotionCode,
+      limit: 100,
+    })),
+    typeof customerSource === 'string' ? Promise.resolve(customerSource) : Promise.resolve().then(customerSource),
+  ]);
+  // Await both operations, including failures, so no customer write or timing is left
+  // running after the request returns. Prefer the account/customer failure as before.
+  if (customerResult.status === 'rejected') throw customerResult.reason;
+  if (lookup.status === 'rejected') throw lookup.reason;
+  const response = lookup.value;
+  const customer = customerResult.value.trim();
+  if (!/^cus_[A-Za-z0-9]+$/u.test(customer)) throw new PromotionCodeError();
   const promotion = selectPromotion(Array.isArray(response.data) ? response.data : [], promotionCode, customer);
   // Keep the exact grouping key that the eventual Checkout must use; this keeps Stripe's discount rounding identical.
   const invoiceItems: StripeForm[] = groupedItems.map((item) => ({
@@ -148,13 +162,13 @@ export async function previewPromotion(
 
   let preview: StripeInvoicePreview;
   try {
-    preview = await stripe.post<StripeInvoicePreview>('/invoices/create_preview', {
+    preview = await measureQuoteStage(input.timing, 'stripe_invoice_preview', () => stripe.post<StripeInvoicePreview>('/invoices/create_preview', {
       customer,
       currency: 'cny',
       automatic_tax: { enabled: false },
       invoice_items: invoiceItems,
       discounts: [{ promotion_code: promotion.id }],
-    });
+    }));
   } catch (error) {
     if (error instanceof StripeRequestError && error.status === 400) {
       // Stripe can report eligibility failures with only a message and no error code.

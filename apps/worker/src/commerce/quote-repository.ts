@@ -4,6 +4,7 @@ import { normalizeLegacySlotUnits } from './units';
 import { readActiveSlotUnits, readUnlinkedLegacySlotRows, type CommerceUnit } from './unit-repository';
 import { assertCommerceId, createCommerceRepository, readLastInsertId, type CommerceTransaction } from './repository';
 import type { QuoteAccountState, QuoteEntitlement, QuotePersistenceRecord, QuoteRepository } from './quotes';
+import { measureQuoteStage } from './diagnostics';
 
 function readBigint(value: unknown, field: string): bigint {
   if (value === null || value === undefined) throw new TypeError(`missing commerce ${field}`);
@@ -84,18 +85,18 @@ async function insertQuote(tx: CommerceTransaction, record: QuotePersistenceReco
 export function createQuoteRepository(database: MysqlDatabase): QuoteRepository {
   const repository = createCommerceRepository(database);
   return {
-    async readAccount(userId, now) {
+    async readAccount(userId, now, timing) {
       const id = assertCommerceId(userId);
       if (!Number.isSafeInteger(now) || now < 0) throw new RangeError('invalid commerce quote timestamp');
-      const snapshot = await repository.transaction(async (tx) => {
+      const snapshot = await measureQuoteStage(timing, 'account_snapshot_transaction', () => repository.transaction(async (tx) => {
         const legacy = await readUnlinkedLegacySlotRows(tx, id, now, false);
         if (legacy.length) return null;
         return readAccount(tx, id, now, await readActiveSlotUnits(tx, id, now, false));
-      });
+      }));
       if (snapshot) return snapshot;
 
-      return repository.transaction(async (tx) =>
-        readAccount(tx, id, now, await normalizeLegacySlotUnits(tx, id, BigInt(now))));
+      return measureQuoteStage(timing, 'legacy_normalization_transaction', () => repository.transaction(async (tx) =>
+        readAccount(tx, id, now, await normalizeLegacySlotUnits(tx, id, BigInt(now)))));
     },
     insertQuote(record) {
       return repository.transaction((tx) => insertQuote(tx, record));

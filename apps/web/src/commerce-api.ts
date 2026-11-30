@@ -345,7 +345,8 @@ function safeOrderResponse(value: unknown): CommerceOrderResponse {
   return { orderId: value.orderId, checkoutUrl, expiresAt: value.expiresAt, paymentStatus: value.paymentStatus };
 }
 
-const QUOTE_TIMEOUT_MS = 4_000;
+// A promotion quote includes several upstream calls, each with a 10s timeout.
+const QUOTE_TIMEOUT_MS = 45_000;
 
 export function createCommerceApi(authApi: Pick<AuthApiClient, "sessionRequest" | "sessionRead">): CommerceApi {
   return {

@@ -34,3 +34,15 @@ export function logCommerceRequestFailure(request: Request, route: string, stage
     ...stripeErrorContext(stripeFailure(error)),
   });
 }
+
+// Request-local timings contain only fixed stage names and durations, never payment or user data.
+export type QuoteTiming = (stage: string, elapsedMs: number) => void;
+
+export async function measureQuoteStage<T>(timing: QuoteTiming | undefined, stage: string, work: () => Promise<T>): Promise<T> {
+  const started = Date.now();
+  try {
+    return await work();
+  } finally {
+    timing?.(stage, Math.max(0, Date.now() - started));
+  }
+}

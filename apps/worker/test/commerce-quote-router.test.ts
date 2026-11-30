@@ -6,8 +6,10 @@ import type { AuthRepository } from '../src/auth/repository';
 import type { AuthIdentity, AuthSessionResponse, AuthRuntime, EnabledAuthConfig } from '../src/auth/types';
 import { registerCommerceQuoteRoute } from '../src/commerce/router';
 import type { QuoteAccountState, QuoteDependencies, QuoteRepository } from '../src/commerce/quotes';
-import { createStripeClient, StripeRequestError } from '../src/commerce/stripe-client';
+import { createStripeClient, StripeRequestError, type StripeClient } from '../src/commerce/stripe-client';
 import { previewPromotion } from '../src/commerce/promotion-preview';
+import { verifyStripeAccountForQuote } from '../src/commerce/preflight';
+import type { CommerceConfig } from '../src/env';
 
 const NOW = 1_800_000_000_000;
 const ORIGIN = 'https://ltsd.example';
@@ -86,6 +88,61 @@ async function postQuote(app: Hono, body: unknown, csrfToken?: string, origin = 
 }
 
 describe('commerce quote route', () => {
+  it('starts promotion lookup while the customer is still resolving, then previews with the resolved customer', async () => {
+    let finishCustomer!: (id: string) => void;
+    const customer = new Promise<string>((resolve) => { finishCustomer = resolve; });
+    const get = vi.fn(async () => ({ data: [{ id: 'promo_test', code: 'HOLIDAY', active: true, promotion: { type: 'coupon', coupon: 'coupon_test' } }] }));
+    const post = vi.fn(async () => ({ currency: 'cny', subtotal: 5000, total: 3500 }));
+    const pending = previewPromotion({
+      promotionCode: 'HOLIDAY',
+      customerId: () => customer,
+      items: [{ productKey: 'slots', productId: 'prod_slots', description: 'Slot', rawUnitAmountCents: 5000, tierUnitAmountCents: 5000, durationMs: '2592000000', quantity: 1 }],
+    }, { get, post } as unknown as StripeClient);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(post).not.toHaveBeenCalled();
+    finishCustomer('cus_test');
+    await expect(pending).resolves.toMatchObject({ totalCents: 3500, discountCents: 1500 });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith('/invoices/create_preview', expect.objectContaining({ customer: 'cus_test', discounts: [{ promotion_code: 'promo_test' }] }));
+  });
+
+  it('caches successful Stripe account checks only for the matching credentials and mode', async () => {
+    const config = { stripeSecretKey: 'rk_test_quote_cache_regression', stripeAccountId: 'acct_cache', livemode: false } as CommerceConfig;
+    const get = vi.fn(async () => ({ id: 'acct_cache', object: 'account' }));
+    const stripe = { get } as unknown as StripeClient;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      await verifyStripeAccountForQuote(config, stripe);
+      await verifyStripeAccountForQuote(config, stripe);
+      expect(get).toHaveBeenCalledTimes(1);
+      const rotated = { ...config, stripeSecretKey: 'rk_test_quote_cache_rotated' };
+      get.mockRejectedValueOnce(new Error('unavailable'));
+      await expect(verifyStripeAccountForQuote(rotated, stripe)).rejects.toThrow('unavailable');
+      await verifyStripeAccountForQuote(rotated, stripe);
+      expect(get).toHaveBeenCalledTimes(3);
+      clock.mockReturnValue(1_300_001);
+      await verifyStripeAccountForQuote(rotated, stripe);
+      expect(get).toHaveBeenCalledTimes(4);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('records quote stage durations without logging the promotion code or profile', async () => {
+    const fixture = await setup();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const response = await postQuote(fixture.app, { selection: [{ type: 'slot_add', quantity: 1, term_days: 30 }] }, fixture.csrfToken);
+      expect(response.status).toBe(201);
+      const entry = log.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>)
+        .find((event) => event.metric === 'commerce.quote.timing');
+      expect(entry).toMatchObject({ succeeded: true, has_promotion: false, total_ms: expect.any(Number), stages_ms: { authentication: expect.any(Number), read_account: expect.any(Number), insert_quote: expect.any(Number) } });
+      expect(JSON.stringify(entry)).not.toContain('player@example.test');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('maps setup failures to a fixed unavailable response', async () => {
     const app = new Hono();
     registerCommerceQuoteRoute(app, { setup: () => { throw new Error('private database setup failure'); } });

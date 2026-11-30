@@ -1095,7 +1095,7 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
     quoteBusy = true;
     render();
     try {
-      const quote = await api.quoteCommerceSelection(selection, promotionCode.trim() || undefined);
+      const quote = await api.quoteCommerceSelection(selection, promotionApplied ? promotionCode.trim() || undefined : undefined);
       if (requestRevision === quoteRevision) currentQuote = quote;
     } catch (error) {
       if (requestRevision === quoteRevision) {
@@ -1181,12 +1181,17 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
     }
     if (action === "apply-promo") {
       promotionApplied = promotionCode.trim() !== "" && !promotionApplied;
+      promotionRejected = false;
+      errorMessage = "";
+      invalidateQuote();
       render("promo-apply");
       return;
     }
     if (action === "fill-promo") {
       promotionCode = WELCOME_PROMOTION_CODE;
       promotionApplied = true;
+      promotionRejected = false;
+      invalidateQuote();
       errorMessage = "";
       render("promo-apply");
       return;

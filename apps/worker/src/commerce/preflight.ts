@@ -56,3 +56,17 @@ export async function verifyStripeAccount(config: CommerceConfig, stripe: Stripe
     throw new Error('commerce Stripe account is unavailable');
   }
 }
+
+// Only successful account identity checks are cached, scoped to the exact credentials and mode.
+// Never share an in-flight promise across Workers invocations. Checkout still verifies independently.
+const QUOTE_ACCOUNT_CACHE_MS = 5 * 60_000;
+let verifiedQuoteAccount: { key: string; account: string; livemode: boolean; expiresAt: number } | undefined;
+
+export async function verifyStripeAccountForQuote(config: CommerceConfig, stripe: StripeClient): Promise<void> {
+  const now = Date.now();
+  const cached = verifiedQuoteAccount;
+  if (cached && cached.key === config.stripeSecretKey && cached.account === config.stripeAccountId
+    && cached.livemode === config.livemode && now < cached.expiresAt) return;
+  await verifyStripeAccount(config, stripe);
+  verifiedQuoteAccount = { key: config.stripeSecretKey, account: config.stripeAccountId, livemode: config.livemode, expiresAt: now + QUOTE_ACCOUNT_CACHE_MS };
+}

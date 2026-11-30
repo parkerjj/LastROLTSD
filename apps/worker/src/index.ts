@@ -71,8 +71,8 @@ import { createOrderRepository } from './commerce/orders';
 import { createCommerceRepository } from './commerce/repository';
 import { ensureCommerceCustomer } from './commerce/customers';
 import { previewPromotion } from './commerce/promotion-preview';
-import { verifyStripeAccount } from './commerce/preflight';
-import type { CommerceSetupDiagnostic } from './commerce/diagnostics';
+import { verifyStripeAccount, verifyStripeAccountForQuote } from './commerce/preflight';
+import { measureQuoteStage, type CommerceSetupDiagnostic } from './commerce/diagnostics';
 
 export type WorkerBindings = AppEnv;
 export type WorkerVariables = { requestId: string };
@@ -245,18 +245,24 @@ export function createApp(env: AppEnv, injectedDatabase?: MysqlDatabase, context
               pricingVersion: commerceConfig.pricingVersion,
               now: () => Date.now(),
               productIds: commerceConfig.productIds,
-              previewPromotion: async (promotionCode, items, userId) => {
-                const [identity] = await Promise.all([
-                  commerceAuthRepository!.readProfile(userId),
-                  verifyStripeAccount(commerceConfig, stripe),
-                ]);
-                if (!identity) throw new Error('commerce customer is unavailable');
-                const customer = await ensureCommerceCustomer(userId, identity, {
-                  database, stripe,
-                  stripeAccountId: commerceConfig.stripeAccountId, livemode: commerceConfig.livemode,
-                  now: () => Date.now(),
-                });
-                return previewPromotion({ customerId: customer.stripeCustomerId, items, promotionCode }, stripe);
+              previewPromotion: async (promotionCode, items, userId, requestContext) => {
+                const timing = requestContext?.timing;
+                return previewPromotion({
+                  promotionCode, items, ...(timing ? { timing } : {}),
+                  customerId: async () => {
+                    // Verify the Stripe account before any customer creation; the read-only
+                    // promotion lookup can run concurrently in previewPromotion.
+                    await measureQuoteStage(timing, 'stripe_verify_account', () => verifyStripeAccountForQuote(commerceConfig, stripe));
+                    const identity = requestContext?.profile ?? await commerceAuthRepository!.readProfile(userId);
+                    if (!identity || identity.id !== userId) throw new Error('commerce customer is unavailable');
+                    const customer = await measureQuoteStage(timing, 'stripe_customer', () => ensureCommerceCustomer(userId, identity, {
+                      database, stripe,
+                      stripeAccountId: commerceConfig.stripeAccountId, livemode: commerceConfig.livemode,
+                      now: () => Date.now(),
+                    }));
+                    return customer.stripeCustomerId;
+                  },
+                }, stripe);
               },
             },
           };
