@@ -1,6 +1,7 @@
 import type { MysqlDatabase, MysqlRow } from '../db/mysql-client';
-import { queryEntitlements } from '../ke/entitlements';
+import { foldEntitlements } from '../ke/entitlements';
 import { normalizeLegacySlotUnits } from './units';
+import { readActiveSlotUnits, readUnlinkedLegacySlotRows, type CommerceUnit } from './unit-repository';
 import { assertCommerceId, createCommerceRepository, readLastInsertId, type CommerceTransaction } from './repository';
 import type { QuoteAccountState, QuoteEntitlement, QuotePersistenceRecord, QuoteRepository } from './quotes';
 
@@ -33,8 +34,7 @@ function readEntitlement(row: MysqlRow, unitIdByEntitlement: ReadonlyMap<string,
   };
 }
 
-async function readAccount(tx: CommerceTransaction, userId: string, now: number): Promise<QuoteAccountState> {
-  const slotUnits = await normalizeLegacySlotUnits(tx, userId, BigInt(now));
+async function readAccount(tx: CommerceTransaction, userId: string, now: number, slotUnits: CommerceUnit[]): Promise<QuoteAccountState> {
   const unitIdByEntitlement = new Map(slotUnits.flatMap((unit) => unit.keEntitlementId ? [[unit.keEntitlementId, unit.unitId] as const] : []));
   const rows = await tx.all<MysqlRow>(
     `SELECT id, resource, quantity, starts_at, expires_at, source, source_ref
@@ -43,11 +43,13 @@ async function readAccount(tx: CommerceTransaction, userId: string, now: number)
       ORDER BY resource, expires_at, id`,
     [userId, now, now],
   );
-  const effective = await queryEntitlements(tx, userId, now);
+  const entitlements = rows.map((row) => readEntitlement(row, unitIdByEntitlement));
+  const totals = new Map<string, number>();
+  for (const { resource, quantity } of entitlements) totals.set(resource, (totals.get(resource) ?? 0) + quantity);
   return {
     slotUnits,
-    entitlements: rows.map((row) => readEntitlement(row, unitIdByEntitlement)),
-    effective,
+    entitlements,
+    effective: foldEntitlements(Array.from(totals, ([resource, total]) => ({ resource, total }))),
   };
 }
 
@@ -62,7 +64,6 @@ async function insertQuote(tx: CommerceTransaction, record: QuotePersistenceReco
     || !Number.isSafeInteger(record.expiresAt) || record.expiresAt <= record.createdAt) {
     throw new RangeError('invalid commerce quote snapshot');
   }
-  if (!await tx.lockUser(record.userId)) throw new Error('commerce user not found');
   await tx.run(
     `INSERT INTO commerce_quotes
        (user_id, pricing_version, currency, request_hash, input_snapshot, preview_snapshot,
@@ -83,10 +84,18 @@ async function insertQuote(tx: CommerceTransaction, record: QuotePersistenceReco
 export function createQuoteRepository(database: MysqlDatabase): QuoteRepository {
   const repository = createCommerceRepository(database);
   return {
-    readAccount(userId, now) {
+    async readAccount(userId, now) {
       const id = assertCommerceId(userId);
       if (!Number.isSafeInteger(now) || now < 0) throw new RangeError('invalid commerce quote timestamp');
-      return repository.transaction((tx) => readAccount(tx, id, now));
+      const snapshot = await repository.transaction(async (tx) => {
+        const legacy = await readUnlinkedLegacySlotRows(tx, id, now, false);
+        if (legacy.length) return null;
+        return readAccount(tx, id, now, await readActiveSlotUnits(tx, id, now, false));
+      });
+      if (snapshot) return snapshot;
+
+      return repository.transaction(async (tx) =>
+        readAccount(tx, id, now, await normalizeLegacySlotUnits(tx, id, BigInt(now))));
     },
     insertQuote(record) {
       return repository.transaction((tx) => insertQuote(tx, record));

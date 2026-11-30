@@ -110,7 +110,6 @@ export interface QuoteDependencies {
   pricingVersion: string;
   now: () => number;
   productIds: Partial<Record<CommerceProductKey, string>>;
-  validateStripeConfiguration?: () => Promise<void>;
   previewPromotion?: (promotionCode: string, items: readonly StripePreviewItem[], userId: string) => Promise<PromotionPreview>;
 }
 
@@ -433,7 +432,6 @@ export async function createQuote(
     invalidSelection();
   }
   validateSelection(input.selection);
-  if (dependencies.validateStripeConfiguration) await dependencies.validateStripeConfiguration();
   const now = dependencies.now();
   if (!Number.isSafeInteger(now) || now < 0 || now + QUOTE_TTL_MS > Number.MAX_SAFE_INTEGER) throw new Error('invalid commerce quote timestamp');
   const catalog = getCommerceCatalog(dependencies.pricingVersion);

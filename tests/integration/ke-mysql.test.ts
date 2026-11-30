@@ -270,7 +270,18 @@ describe.skipIf(!runMysqlTests)('KE × MySQL', () => {
       await expect(service.start(String(alice), { ...input(INST_A, { cid: 9999 }), kickInstanceId: null })).rejects.toMatchObject({ code: 'KE_BAD_REQUEST' });
 
       expect((await service.start(String(alice), { ...input(INST_A), kickInstanceId: null })).license.split('.')).toHaveLength(2);
-      await heartbeat(alice, INST_A);
+      await database.transaction(async (accountLock) => {
+        await accountLock.first('SELECT id FROM auth_users WHERE id = ? FOR UPDATE', [alice]);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('heartbeat waited on the account row')), 2_000);
+        });
+        try {
+          await expect(Promise.race([heartbeat(alice, INST_A), deadline])).resolves.toHaveProperty('license');
+        } finally {
+          clearTimeout(timer);
+        }
+      });
       await expect(heartbeat(alice, INST_A, { aid: 1 })).rejects.toMatchObject({ code: 'KE_BAD_REQUEST' });
 
       // 满额 → 返回活跃列表 → 踢人

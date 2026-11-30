@@ -95,7 +95,7 @@ function readUnit(row: MysqlRow): CommerceUnit {
   };
 }
 
-export async function readActiveSlotUnits(tx: CommerceTransaction, userId: string, now: number): Promise<CommerceUnit[]> {
+export async function readActiveSlotUnits(tx: CommerceTransaction, userId: string, now: number, lock = true): Promise<CommerceUnit[]> {
   const rows = await tx.all<MysqlRow>(
     `SELECT u.id AS unit_id, u.user_id, u.resource, u.unit_kind, u.ke_entitlement_id,
             u.baseline_source, u.baseline_source_ref, u.baseline_quantity, u.baseline_starts_at, u.baseline_expires_at,
@@ -105,13 +105,13 @@ export async function readActiveSlotUnits(tx: CommerceTransaction, userId: strin
        JOIN ke_entitlements e ON e.id = u.ke_entitlement_id
       WHERE u.user_id = ? AND u.resource = 'slots'
         AND e.starts_at <= ? AND e.expires_at > ? AND e.revoked_at IS NULL
-      ORDER BY u.id FOR UPDATE`,
+      ORDER BY u.id${lock ? ' FOR UPDATE' : ''}`,
     [assertCommerceId(userId), now, now],
   );
   return rows.map(readUnit);
 }
 
-export async function readUnlinkedLegacySlotRows(tx: CommerceTransaction, userId: string, now: number): Promise<LegacySlotEntitlement[]> {
+export async function readUnlinkedLegacySlotRows(tx: CommerceTransaction, userId: string, now: number, lock = true): Promise<LegacySlotEntitlement[]> {
   const rows = await tx.all<MysqlRow>(
     `SELECT e.id, e.user_id, e.quantity, e.starts_at, e.expires_at, e.source, e.source_ref,
             e.actor_user_id, e.note, e.created_at
@@ -120,7 +120,7 @@ export async function readUnlinkedLegacySlotRows(tx: CommerceTransaction, userId
         AND e.starts_at <= ? AND e.expires_at > ? AND e.revoked_at IS NULL
         AND (e.source <> 'signup' OR e.source_ref IS NULL OR e.source_ref <> 'email-verified:slots')
         AND NOT EXISTS (SELECT 1 FROM commerce_units u WHERE u.ke_entitlement_id = e.id)
-      ORDER BY e.id FOR UPDATE`,
+      ORDER BY e.id${lock ? ' FOR UPDATE' : ''}`,
     [assertCommerceId(userId), now, now],
   );
   return rows.map((row) => ({

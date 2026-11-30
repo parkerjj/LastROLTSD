@@ -345,6 +345,8 @@ function safeOrderResponse(value: unknown): CommerceOrderResponse {
   return { orderId: value.orderId, checkoutUrl, expiresAt: value.expiresAt, paymentStatus: value.paymentStatus };
 }
 
+const QUOTE_TIMEOUT_MS = 4_000;
+
 export function createCommerceApi(authApi: Pick<AuthApiClient, "sessionRequest" | "sessionRead">): CommerceApi {
   return {
     async quoteCommerceSelection(selection, promotionCode) {
@@ -352,9 +354,24 @@ export function createCommerceApi(authApi: Pick<AuthApiClient, "sessionRequest" 
         selection: selection.map(toWireSelection),
         ...(promotionCode?.trim() ? { promotion_code: promotionCode.trim() } : {}),
       };
-      const result = await authApi.sessionRequest<unknown>("/api/v1/commerce/quotes", "POST", body);
-      if (!quoteResponse(result)) throw new UserMessageError("报价服务返回无效响应，请刷新页面后重试");
-      return result;
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new UserMessageError("获取报价超时，请重试。"));
+          controller.abort();
+        }, QUOTE_TIMEOUT_MS);
+      });
+      try {
+        const result = await Promise.race([
+          authApi.sessionRequest<unknown>("/api/v1/commerce/quotes", "POST", body, undefined, controller.signal),
+          timeout,
+        ]);
+        if (!quoteResponse(result)) throw new UserMessageError("报价服务返回无效响应，请刷新页面后重试");
+        return result;
+      } finally {
+        clearTimeout(timer);
+      }
     },
     async createOrder(quoteId, idempotencyKey) {
       if (!decimal(quoteId) || !idempotencyKey || idempotencyKey.length > 255 || !/^[\x21-\x7e]+$/u.test(idempotencyKey)) {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { CommerceRepository, CommerceTransaction } from '../src/commerce/repository';
+import type { MysqlDatabase } from '../src/db/mysql-client';
 import { ensureCommerceCustomer } from '../src/commerce/customers';
 import { createStripeClient, StripeRequestError, type StripeClient } from '../src/commerce/stripe-client';
 import type { AuthSessionResponse } from '../src/auth/types';
@@ -106,10 +106,8 @@ describe('Stripe REST client', () => {
 describe('commerce Stripe customer mapping', () => {
   it('creates a separate Stripe customer once and reuses the persisted mapping', async () => {
     let mapping: Record<string, unknown> | null = null;
-    const tx = {
-      lockUser: vi.fn(async (userId: string) => userId === '42'),
+    const database = {
       first: vi.fn(async (sql: string) => sql.includes('commerce_customers') ? mapping : null),
-      all: vi.fn(async () => []),
       run: vi.fn(async (_sql: string, values: readonly unknown[] = []) => {
         mapping ??= {
           user_id: values[0],
@@ -119,8 +117,7 @@ describe('commerce Stripe customer mapping', () => {
         };
         return { affectedRows: 1 };
       }),
-    } as unknown as CommerceTransaction;
-    const repository: CommerceRepository = { transaction: async (work) => work(tx) };
+    };
     const post = vi.fn(async (_path: string, _params: Record<string, unknown>, _options?: { idempotencyKey?: string }) => ({ id: 'cus_commerce42' }));
     const stripe = { post } as unknown as StripeClient;
     const identity = {
@@ -128,7 +125,7 @@ describe('commerce Stripe customer mapping', () => {
       email_verified_at: 1, created_at: 1, has_avatar: false, avatar_version: 0, avatar_url: '',
     } satisfies AuthSessionResponse['user'];
     const options = {
-      repository,
+      database: database as unknown as Pick<MysqlDatabase, 'first' | 'run'>,
       stripe,
       stripeAccountId: 'acct_test123',
       livemode: false,
@@ -140,6 +137,7 @@ describe('commerce Stripe customer mapping', () => {
 
     expect(first.stripeCustomerId).toBe('cus_commerce42');
     expect(second).toEqual(first);
+    expect(database.first.mock.calls.some(([sql]) => sql.includes('FOR UPDATE'))).toBe(false);
     expect(post).toHaveBeenCalledTimes(1);
     expect(post).toHaveBeenCalledWith('/customers', expect.objectContaining({
       email: 'buyer@example.com',

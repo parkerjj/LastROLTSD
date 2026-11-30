@@ -682,6 +682,7 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
         ${renderTerms("alignment", "slots", alignTermDays)}
         <div class="commerce-dialog-total"><span>本次需补</span><b>${amount === null ? "—" : formatCents(amount)}</b></div>
         <p class="commerce-dialog-note">若收费项目到期相差不到 24 小时，会提示「无需统一」，不产生报价或订单。</p>
+        ${alignOpen ? renderPurchaseError() : ""}
       </div>
       <div class="commerce-dialog-foot"><button type="button" class="commerce-button commerce-button--secondary" data-action="close-align">取消</button><button type="button" class="commerce-button commerce-button--primary" data-action="align" ${!canPurchase || amount === null || alignmentOverLimit || quoteBusy || orderBusy ? "disabled" : ""}>统一到期并去确认</button></div>
     </dialog>`;
@@ -748,6 +749,7 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
       <div class="commerce-summary-lines">${lines.length ? lines.map((line) => `<div class="commerce-summary-line"><div><b>${escapeHtml(line.title)}</b><span>${escapeHtml(line.note)}</span></div><em>${formatCents(line.cents)}</em></div>`).join("") : '<p class="commerce-summary-empty">还没有选择项目。<br>只买脱机功能？把额度数量设为 0，并开启下方脱机功能。</p>'}</div>
       <div class="commerce-summary-total"><div class="commerce-summary-total-label">合计<span class="${saved > 0n ? "is-save" : ""}">${saved > 0n ? couponApplied ? `已含新客 7 折（预计）−${formatCents(saved)}` : `已含时长优惠 −${formatCents(saved)}` : "最终金额以服务器报价为准"}</span></div><div class="commerce-summary-amount">${formatCents(totals.total)}</div></div>
       <button type="button" class="commerce-summary-cta" data-focus-key="commerce-review" data-action="review" ${!canPurchase || selection.length === 0 || selectionOverLimit || quoteBusy || orderBusy ? "disabled" : ""}>${quoteBusy ? "正在获取报价…" : "去确认订单"}</button>
+      ${!currentQuote && !alignOpen && errorMessage ? `<div class="commerce-quote-feedback">${renderPurchaseError()}</div>` : ""}
       <p class="commerce-summary-foot">确认后商品、时长与金额固定不可改<br>付款限时 30 分钟</p>
     </aside>`;
   }
@@ -1025,8 +1027,7 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
         </aside>
       </div>
       ${selectionOverLimit ? `<p class="commerce-selection-limit-error" data-selection-limit-error role="alert">${selectionLimitMessage()}</p>` : ""}
-      <div class="commerce-mobile-bar"><div><b>${formatCents(totals.total)}</b><span>${selection.length} 项${totals.saved > 0n ? ` · 已省 ${formatCents(totals.saved)}` : ""}</span></div><button type="button" data-action="review" ${!canPurchase || selection.length === 0 || selectionOverLimit || quoteBusy || orderBusy ? "disabled" : ""}>去确认</button></div>
-      ${!currentQuote ? renderPurchaseError() : ""}
+      <div class="commerce-mobile-bar"><div><b>${formatCents(totals.total)}</b><span>${selection.length} 项${totals.saved > 0n ? ` · 已省 ${formatCents(totals.saved)}` : ""}</span></div><button type="button" data-action="review" ${!canPurchase || selection.length === 0 || selectionOverLimit || quoteBusy || orderBusy ? "disabled" : ""}>${quoteBusy ? "获取报价…" : "去确认"}</button>${!currentQuote && !alignOpen && errorMessage ? `<div class="commerce-quote-feedback">${renderPurchaseError()}</div>` : ""}</div>
       ${renderFoot()}
       ${renderAlignDialog(now, alignAmount)}
     </div>
@@ -1097,11 +1098,14 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
       const quote = await api.quoteCommerceSelection(selection, promotionCode.trim() || undefined);
       if (requestRevision === quoteRevision) currentQuote = quote;
     } catch (error) {
-      if (requestRevision === quoteRevision) setPurchaseError(error, "暂时无法获取报价，请稍后重试。");
+      if (requestRevision === quoteRevision) {
+        setPurchaseError(error, "暂时无法获取报价，请稍后重试。");
+        alignOpen = selection[0]?.type === "align_all_paid";
+      }
     } finally {
       if (requestRevision === quoteRevision) {
         quoteBusy = false;
-        render("commerce-review-title");
+        render(alignOpen ? "commerce-align-title" : "commerce-review-title");
       }
     }
   }
@@ -1150,6 +1154,8 @@ export function mountCommercePage(root: HTMLElement, bootstrap: CommerceBootstra
     if (action === "open-align") {
       if (!canPurchase) return;
       alignOpen = true;
+      errorMessage = "";
+      promotionRejected = false;
       render("commerce-align-title");
       return;
     }

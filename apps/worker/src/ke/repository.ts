@@ -139,7 +139,7 @@ export interface KeTx {
   findInstance(instanceId: string): Promise<InstanceRow | null>;
   /** 把已有实例换绑到另一个角色；ACTIVE 的实例同时置为 STOPPED（旧角色的授权不再有效）。 */
   rebindInstance(instanceId: string, report: CharacterReport, buildId: string | null, ipHash: Uint8Array | null, uaHash: Uint8Array | null, now: number): Promise<void>;
-  updateInstanceReport(instanceId: string, report: CharacterReport, licenseExpiresAt: number, buildId: string | null, ipHash: Uint8Array | null, uaHash: Uint8Array | null, now: number): Promise<void>;
+  updateInstanceReport(instanceId: string, report: CharacterReport, licenseExpiresAt: number, buildId: string | null, ipHash: Uint8Array | null, uaHash: Uint8Array | null, now: number): Promise<boolean>;
   activateInstance(instanceId: string, mode: KeLicenseMode, featuresJson: string, buildId: string | null, ipHash: Uint8Array | null, uaHash: Uint8Array | null, licenseExpiresAt: number, now: number): Promise<void>;
   markKicked(instanceId: string, kickedBy: string, now: number, reason: string): Promise<void>;
   markStopped(instanceId: string, now: number): Promise<void>;
@@ -249,10 +249,12 @@ export function txFor(db: MysqlDatabase): KeTx {
     },
 
     async updateInstanceReport(instanceId, report, licenseExpiresAt, buildId, ipHash, uaHash, now) {
-      await db.run(
-        'UPDATE ke_instances SET char_name = ?, map_name = ?, build_id = ?, ip_hash = ?, ua_hash = ?, last_heartbeat_at = ?, license_expires_at = ?, updated_at = ? WHERE instance_id = ?',
-        [report.char_name, report.map_name, buildId, ipHash, uaHash, now, licenseExpiresAt, now, instanceId],
+      const result = await db.run(
+        `UPDATE ke_instances SET char_name = ?, map_name = ?, build_id = ?, ip_hash = ?, ua_hash = ?, last_heartbeat_at = ?, license_expires_at = ?, updated_at = ?
+         WHERE instance_id = ? AND state = 'ACTIVE' AND aid = ? AND cid = ? AND nid = ?`,
+        [report.char_name, report.map_name, buildId, ipHash, uaHash, now, licenseExpiresAt, now, instanceId, report.aid, report.cid, report.nid],
       );
+      return result.affectedRows === 1;
     },
 
     async activateInstance(instanceId, mode, featuresJson, buildId, ipHash, uaHash, licenseExpiresAt, now) {
@@ -265,9 +267,11 @@ export function txFor(db: MysqlDatabase): KeTx {
     },
 
     async markKicked(instanceId, kickedBy, now, reason) {
+      const convergence = reason === 'quota_shrunk';
       await db.run(
-        'UPDATE ke_instances SET state = ?, kicked_at = ?, kicked_by_instance_id = ?, kick_reason = ?, updated_at = ? WHERE instance_id = ?',
-        ['KICKED', now, kickedBy, reason, now, instanceId],
+        `UPDATE ke_instances SET state = ?, kicked_at = ?, kicked_by_instance_id = ?, kick_reason = ?, updated_at = ?
+         WHERE instance_id = ?${convergence ? " AND state = 'ACTIVE' AND (started_at IS NULL OR started_at <= ?)" : ''}`,
+        ['KICKED', now, kickedBy, reason, now, instanceId, ...(convergence ? [now] : [])],
       );
     },
 

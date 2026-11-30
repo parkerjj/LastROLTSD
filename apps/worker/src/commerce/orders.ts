@@ -1,5 +1,5 @@
 import { getCommerceCatalog, priceLineCents, tierForDuration, type CommerceProductKey } from '@lastroweb/commerce';
-import type { MysqlDatabase, MysqlRow } from '../db/mysql-client';
+import { MysqlDatabaseError, type MysqlDatabase, type MysqlRow } from '../db/mysql-client';
 import { assertCommerceId, createCommerceRepository, readLastInsertId, type CommerceRepository, type CommerceTransaction } from './repository';
 import type { CommerceQuote, CommerceQuoteItem } from './quotes';
 import type { PromotionPreview } from './promotion-preview';
@@ -574,7 +574,7 @@ async function loadOrderByKey(tx: CommerceTransaction, userId: string, keyDigest
             discount_strategy, promotion_snapshot, checkout_state, stripe_checkout_session_id, checkout_expires_at, created_at
        FROM commerce_orders
       WHERE user_id = ? AND confirmation_idempotency_key = ?
-      LIMIT 1 FOR UPDATE`,
+      LIMIT 1`,
     [userId, keyDigest],
   );
   return row ? readOrderRow(row) : null;
@@ -868,7 +868,7 @@ function readCommerceOrderSummary(row: OrderHistorySummaryRow): CommerceOrderSum
 export function createOrderRepository(database: MysqlDatabase): OrderRepository {
   const commerceRepository: CommerceRepository = createCommerceRepository(database);
   return {
-    reserveOrder(input) {
+    async reserveOrder(input) {
       const userId = assertCommerceId(input.userId);
       const quoteId = assertCommerceId(input.quoteId);
       if (!/^[a-f0-9]{64}$/u.test(input.confirmationKeyDigest)
@@ -876,15 +876,14 @@ export function createOrderRepository(database: MysqlDatabase): OrderRepository 
         || !/^[A-Za-z0-9._-]{1,32}$/u.test(input.pricingVersion)
         || !Number.isSafeInteger(input.now) || input.now < 0) throw new RangeError('invalid commerce order input');
       const checkoutConfig = validateCheckoutConfiguration(input.siteOrigin, input.paymentMethodConfigurationId);
-      return commerceRepository.transaction(async (tx) => {
-        if (!await tx.lockUser(userId)) throw new CommerceOrderError('COMMERCE_QUOTE_UNAVAILABLE');
+      const reserve = () => commerceRepository.transaction(async (tx) => {
         const quoteRow = await tx.first<QuoteRow>(
           `SELECT id, user_id, pricing_version, currency, request_hash, input_snapshot, preview_snapshot,
                   raw_total_cents, tier_total_cents, promo_total_cents, selected_total_cents,
                   discount_strategy, promotion_snapshot, created_at, expires_at
              FROM commerce_quotes
             WHERE id = ? AND user_id = ?
-            LIMIT 1 FOR UPDATE`,
+            LIMIT 1`,
           [quoteId, userId],
         );
         if (!quoteRow) throw new CommerceOrderError('COMMERCE_QUOTE_UNAVAILABLE');
@@ -900,7 +899,7 @@ export function createOrderRepository(database: MysqlDatabase): OrderRepository 
                   discount_strategy, promotion_snapshot, checkout_state, stripe_checkout_session_id, checkout_expires_at, created_at
              FROM commerce_orders
             WHERE quote_id = ? AND user_id = ?
-            LIMIT 1 FOR UPDATE`,
+            LIMIT 1`,
           [quoteId, userId],
         );
         if (byQuoteRow) {
@@ -911,6 +910,13 @@ export function createOrderRepository(database: MysqlDatabase): OrderRepository 
         if (Number(readBigint(quoteRow.expires_at, 'quote expiry')) <= input.now) throw new CommerceOrderError('COMMERCE_QUOTE_EXPIRED');
         return insertOrder(tx, { ...input, ...checkoutConfig }, quoteRow);
       });
+      try {
+        return await reserve();
+      } catch (error) {
+        if (!(error instanceof MysqlDatabaseError) || error.code !== 'ER_DUP_ENTRY' || error.operation !== 'insert:commerce_orders') throw error;
+        // A concurrent confirmation won the quote or confirmation key. Read its committed order in a fresh transaction.
+        return reserve();
+      }
     },
     async readOrderHistory(userIdInput, orderIdInput) {
       const userId = assertCommerceId(userIdInput);

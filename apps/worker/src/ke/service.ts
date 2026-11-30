@@ -412,7 +412,6 @@ export function createKeService(repository: KeRepository, config: KeConfig, now:
       const ownerId = Number(userId);
       const statusJson = parseStatusSnapshot(extra?.status);
       const outcome = await repository.transaction(async (tx): Promise<Denied | { instance: InstanceRow; features: string[]; expiryCapMs: number | null }> => {
-        await tx.lockUser(ownerId);
         const found = await tx.findInstance(instanceId);
         if (found === null) throw new KeFailure('KE_INSTANCE_NOT_FOUND', 404, '实例不存在');
         if (found.user_id !== ownerId) throw new KeFailure('KE_AUTH_FORBIDDEN', 403, '实例不属于当前账号');
@@ -456,8 +455,9 @@ export function createKeService(repository: KeRepository, config: KeConfig, now:
         if (selfDenied !== null) return { denied: selfDenied };
         const expiryCapMs = extra?.hosted ? hosting.hostingExpiresAt : null;
         const licenseExpiresAt = cappedLicenseExpiry(timestamp, KE_LICENSE_LEASE_MS, expiryCapMs);
-        await tx.updateInstanceReport(instanceId, report, licenseExpiresAt, attestation.buildId, attestation.ipHash, attestation.uaHash, timestamp);
         await tx.updateCharacterReport(ownerId, report, timestamp);
+        const renewed = await tx.updateInstanceReport(instanceId, report, licenseExpiresAt, attestation.buildId, attestation.ipHash, attestation.uaHash, timestamp);
+        if (!renewed) throw new KeFailure('KE_INSTANCE_NOT_ACTIVE', 409, '实例未处于运行状态');
         if (statusJson !== null) await tx.saveStatus(instanceId, statusJson, timestamp);
         return { instance: { ...found, license_expires_at: licenseExpiresAt, last_heartbeat_at: timestamp }, features: featuresOf(entitlements), expiryCapMs };
       });

@@ -322,6 +322,18 @@ describe('ke service', () => {
     expect(repository.instances.get(INST_A)).toMatchObject({ aid: 1000001, cid: 2000002, nid: 3000003 });
   });
 
+  it('renews an active instance even when the account lock is unavailable', async () => {
+    const { repository, service, now } = serviceAndClock();
+    await service.bind('10000', bindInput(INST_A));
+    await service.start('10000', { ...bindInput(INST_A), kickInstanceId: null });
+    repository.tx.lockUser = async () => { throw new Error('account row is locked'); };
+
+    const renewed = await service.heartbeat('10000', INST_A, report(), Math.floor(now() / 1000), noAttestation());
+
+    expect(typeof renewed.license).toBe('string');
+    expect(repository.instances.get(INST_A)?.last_heartbeat_at).toBe(now());
+  });
+
   it('start 携带与实例不同的角色仍被拒绝（须先 bind 换绑）', async () => {
     const { service } = serviceAndClock();
     await service.bind('10000', bindInput(INST_A, { char_name: 'Alice' }));

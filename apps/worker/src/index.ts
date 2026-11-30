@@ -71,7 +71,7 @@ import { createOrderRepository } from './commerce/orders';
 import { createCommerceRepository } from './commerce/repository';
 import { ensureCommerceCustomer } from './commerce/customers';
 import { previewPromotion } from './commerce/promotion-preview';
-import { verifyStripeCommerceConfiguration } from './commerce/preflight';
+import { verifyStripeAccount } from './commerce/preflight';
 import type { CommerceSetupDiagnostic } from './commerce/diagnostics';
 
 export type WorkerBindings = AppEnv;
@@ -202,16 +202,6 @@ export function createApp(env: AppEnv, injectedDatabase?: MysqlDatabase, context
         commerceAuthRepository = null;
         commerceSetupDiagnostic = { reason: 'auth_config_unavailable' };
       }
-      let validation: Promise<void> | null = null;
-      const validateStripeConfiguration = (): Promise<void> => {
-        if (!validation) {
-          validation = verifyStripeCommerceConfiguration(commerceConfig, stripe).catch((error: unknown) => {
-            validation = null;
-            throw error;
-          });
-        }
-        return validation;
-      };
       const commerceRuntime = { now: () => Date.now(), fetch: globalThis.fetch };
       const commerceRepository = createCommerceRepository(database);
 
@@ -255,13 +245,14 @@ export function createApp(env: AppEnv, injectedDatabase?: MysqlDatabase, context
               pricingVersion: commerceConfig.pricingVersion,
               now: () => Date.now(),
               productIds: commerceConfig.productIds,
-              validateStripeConfiguration,
               previewPromotion: async (promotionCode, items, userId) => {
-                await validateStripeConfiguration();
-                const identity = await commerceAuthRepository!.readProfile(userId);
+                const [identity] = await Promise.all([
+                  commerceAuthRepository!.readProfile(userId),
+                  verifyStripeAccount(commerceConfig, stripe),
+                ]);
                 if (!identity) throw new Error('commerce customer is unavailable');
                 const customer = await ensureCommerceCustomer(userId, identity, {
-                  repository: createCommerceRepository(database), stripe,
+                  database, stripe,
                   stripeAccountId: commerceConfig.stripeAccountId, livemode: commerceConfig.livemode,
                   now: () => Date.now(),
                 });
@@ -287,12 +278,12 @@ export function createApp(env: AppEnv, injectedDatabase?: MysqlDatabase, context
               stripeAccountId: commerceConfig.stripeAccountId, livemode: commerceConfig.livemode,
               paymentMethodConfigurationId: commerceConfig.paymentMethodConfigurationId,
               productIds: commerceConfig.productIds, siteOrigin: commerceConfig.siteOrigin,
-              validateStripeConfiguration,
+              validateStripeConfiguration: () => verifyStripeAccount(commerceConfig, stripe),
               ensureCustomer: async (userId: string) => {
                 const identity = await commerceAuthRepository!.readProfile(userId);
                 if (!identity) throw new Error('commerce customer is unavailable');
                 const customer = await ensureCommerceCustomer(userId, identity, {
-                  repository: createCommerceRepository(database), stripe,
+                  database, stripe,
                   stripeAccountId: commerceConfig.stripeAccountId, livemode: commerceConfig.livemode,
                   now: () => Date.now(),
                 });
