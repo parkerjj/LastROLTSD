@@ -843,6 +843,15 @@ export const CONFIG_SCALARS: ScalarDef[] = [
     default: "70",
     group: "拾取",
   },
+  {
+    key: "itemsFull_sellOrStore",
+    label: "背包满 100 格自动回城",
+    help: "默认开启。关闭后可卡满背包继续挂机，负重达到阈值时仍会回城出售或存仓。",
+    type: "enum",
+    options: ON_OFF,
+    default: "1",
+    group: "拾取",
+  },
 
   // —— 跟随 ——
   {

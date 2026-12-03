@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BLOCK_DEFS, CONFIG_SCALARS, CONDITION_KEYS, emptyDoc, parseConfig, serializeConfig, validateConfigDoc } from '../src/ke-schema';
+import { BLOCK_DEFS, CONFIG_SCALARS, CONDITION_KEYS, defaultDoc, emptyDoc, parseConfig, serializeConfig, validateConfigDoc } from '../src/ke-schema';
 
 describe('ke config schema', () => {
   it('serializeConfig 只输出有值的标量，格式为 "key value"', () => {
@@ -28,6 +28,19 @@ describe('ke config schema', () => {
     const doc = emptyDoc();
     doc.scalars = { lockMap: 'prt_fild08', attackAuto: '2', teleportAuto_hp: '10' };
     expect(parseConfig(serializeConfig(doc)).scalars).toEqual(doc.scalars);
+  });
+
+  it('满格回城默认开启，旧配置可省略，关闭后可保存和重新读取', () => {
+    const key = 'itemsFull_sellOrStore';
+    const original = 'itemsMaxWeight_sellOrStore 70\n';
+    const doc = parseConfig(original);
+    expect(defaultDoc().scalars[key]).toBe('1');
+    expect(serializeConfig(doc)).toBe(original);
+
+    doc.scalars[key] = '0';
+    const saved = serializeConfig(doc);
+    expect(saved).toBe(`${original}${key} 0\n`);
+    expect(parseConfig(saved)).toEqual(doc);
   });
 
   it('block 序列化/反序列化还原（含 selector、字段、条件）', () => {
