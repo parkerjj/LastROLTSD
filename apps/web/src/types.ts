@@ -203,6 +203,7 @@ export interface LastroAccountData {
   max_hp?: number | string;
   sp?: number | string;
   max_sp?: number | string;
+  bpower?: number | string;
   last_map?: string;
   autoattack?: number | string;
   autoloot?: number | string;

@@ -8867,6 +8867,10 @@ label {
   background: #6a8f9e;
 }
 
+.gauge-fill--battery {
+  background: var(--buy);
+}
+
 .gauge-fill--bexp {
   background: var(--gold);
 }
