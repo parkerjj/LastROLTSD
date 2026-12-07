@@ -478,6 +478,39 @@ describe("accounts page", () => {
     }
   });
 
+  it("shows valid phone battery readings below SP only for three-turn accounts", async () => {
+    const api = {
+      getAccountStatus: vi.fn(async (id: string) => {
+        if (id === "missing") return ONLINE_PAYLOAD;
+        const bpower = id === "empty" ? "" : id === "zero" ? 0 : "68";
+        return { ...ONLINE_PAYLOAD, data: { ...ONLINE_PAYLOAD.data, bpower } };
+      }),
+    };
+    const accounts = [
+      { id: "testbot", nid: 3 },
+      { id: "testbot", nid: 5 },
+      { id: "testbot", nid: 6 },
+      { id: "missing", nid: 3 },
+      { id: "empty", nid: 3 },
+      { id: "zero", nid: 3 },
+    ].map((account) => ({ ...account, password: "p", addedAt: 1 }));
+    const { root, restore } = mount(api, accounts);
+    try {
+      await flush();
+      const batterySelector = '[role="progressbar"][aria-label="手机电量"]';
+      const battery = root.querySelector(`[data-account-card="3:testbot"] ${batterySelector}`);
+      const gauge = battery?.closest(".gauge");
+      expect(gauge?.previousElementSibling?.querySelector(".gauge-label")?.textContent).toBe("SP");
+      expect(battery?.getAttribute("aria-valuenow")).toBe("68");
+      expect(gauge?.querySelector(".gauge-value")?.textContent).toBe("68 / 100");
+      const emptyBattery = root.querySelector(`[data-account-card="3:zero"] ${batterySelector}`);
+      expect(emptyBattery?.closest(".gauge")?.querySelector(".gauge-value")?.textContent).toBe("0 / 100");
+      expect(root.querySelectorAll(batterySelector)).toHaveLength(2);
+    } finally {
+      restore();
+    }
+  });
+
   it("keeps the same account id on two servers and rejects within-server duplicates", async () => {
     const api = {
       getAccountStatus: vi.fn().mockResolvedValue({ state: "offline" }),

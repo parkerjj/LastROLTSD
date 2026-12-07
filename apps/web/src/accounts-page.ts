@@ -19,6 +19,7 @@ type ConsoleTab = "hosting" | "accounts";
 const STORAGE_KEY = "lastro.accounts.v1";
 const STALE_AFTER_MS = 5 * 60 * 1000;
 const DELETE_ARM_MS = 3000;
+const MAX_PHONE_BATTERY = 100;
 
 const DEFAULT_SERVER_NID: LastroServerNid = 5;
 const SERVERS: ReadonlyArray<{
@@ -400,6 +401,12 @@ export function mountAccountsPage(
     const maxHp = Math.max(0, toFiniteNumber(data.max_hp, 0));
     const sp = Math.max(0, toFiniteNumber(data.sp, 0));
     const maxSp = Math.max(0, toFiniteNumber(data.max_sp, 0));
+    const rawBattery = data.bpower;
+    const battery = typeof rawBattery === "number" || (typeof rawBattery === "string" && rawBattery.trim() !== "")
+      ? toFiniteNumber(rawBattery, -1)
+      : -1;
+    const showBattery = row.account.nid === 3 && battery >= 0;
+    const batteryGauge = Math.min(battery, MAX_PHONE_BATTERY);
     const baseExp = Math.max(0, toFiniteNumber(data.base_exp, 0));
     const nextBaseExp = Math.max(0, toFiniteNumber(data.nextbaseexp, 0));
     const expPercent =
@@ -431,6 +438,11 @@ export function mountAccountsPage(
       <div class="acc-gauges">
         <div class="gauge"><span class="gauge-label">HP</span><span class="gauge-track" role="progressbar" aria-label="HP" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${hpPercent.toFixed(1)}"><i class="gauge-fill gauge-fill--hp" style="width:${hpPercent}%"></i></span><span class="gauge-value">${formatNumber(hp)} <em>/ ${formatNumber(maxHp)}</em></span></div>
         <div class="gauge"><span class="gauge-label">SP</span><span class="gauge-track" role="progressbar" aria-label="SP" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${spPercent.toFixed(1)}"><i class="gauge-fill gauge-fill--sp" style="width:${spPercent}%"></i></span><span class="gauge-value">${formatNumber(sp)} <em>/ ${formatNumber(maxSp)}</em></span></div>
+        ${showBattery ? `<div class="gauge">
+          <span class="gauge-label">手机电量</span>
+          <span class="gauge-track" role="progressbar" aria-label="手机电量" aria-valuemin="0" aria-valuemax="${MAX_PHONE_BATTERY}" aria-valuenow="${batteryGauge}"><i class="gauge-fill gauge-fill--battery" style="width:${(batteryGauge / MAX_PHONE_BATTERY) * 100}%"></i></span>
+          <span class="gauge-value">${formatNumber(battery)} <em>/ ${MAX_PHONE_BATTERY}</em></span>
+        </div>` : ""}
         <div class="gauge"><span class="gauge-label">BASE 经验</span><span class="gauge-track" role="progressbar" aria-label="Base 经验进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${expPercent}"><i class="gauge-fill gauge-fill--bexp" style="width:${expPercent}%"></i></span><span class="gauge-value">${expPercent.toFixed(1)}%</span></div>
         <div class="gauge"><span class="gauge-label">JOB 经验</span><span class="gauge-track" role="progressbar" aria-label="Job 经验进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${jobExpPercent}"><i class="gauge-fill gauge-fill--jexp" style="width:${jobExpPercent}%"></i></span><span class="gauge-value">${jobExpPercent.toFixed(1)}%</span></div>
         ${maxWeight > 0 ? `<div class="gauge"><span class="gauge-label">负重</span><span class="gauge-track" role="progressbar" aria-label="负重" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${weightPercent.toFixed(1)}"><i class="gauge-fill gauge-fill--weight${weightPercent >= 90 ? " is-heavy" : ""}" style="width:${weightPercent}%"></i></span><span class="gauge-value">${weightPercent.toFixed(1)}%</span></div>` : ""}
