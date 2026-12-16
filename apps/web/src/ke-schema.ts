@@ -1111,6 +1111,30 @@ export interface BlockValue {
   conditions: Record<string, string>;
 }
 
+export const POISONING_WEAPON_SKILL_ID = "2027";
+export const POISON_ITEM_LABEL = "使用的新毒";
+export const POISONING_WEAPON_SUPPORT = "自动选毒仅适用于支持此功能的 KE 脱机版。";
+const POISON_ITEM_IDS = Array.from({ length: 8 }, (_, offset) => 12717 + offset);
+
+export function isPoisoningWeaponSkill(selector: string): boolean {
+  const value = normalizeFullWidth(selector).trim().toLowerCase();
+  return /^\+?0*2027$/.test(value) || ["gc_poisoningweapon", "poisoningweapon", "剧毒武器"].includes(value);
+}
+
+export function poisonItemId(raw: string): string | undefined {
+  const value = normalizeFullWidth(raw).trim();
+  return /^\d+$/.test(value) && POISON_ITEM_IDS.includes(Number(value))
+    ? String(Number(value))
+    : undefined;
+}
+
+export function poisonItemOptions(items: readonly { id: number; name: string }[]): ScalarOption[] {
+  return POISON_ITEM_IDS.map((id) => ({
+    value: String(id),
+    label: items.find((item) => item.id === id)?.name ?? `物品 ${id}`,
+  }));
+}
+
 export interface ConditionKeyDef {
   key: string;
   label: string;
@@ -1308,6 +1332,12 @@ export const BLOCK_DEFS: BlockDef[] = [
     selectorKind: "skill",
     help: "对自己放的增益或治疗技能（如加速、治愈）。",
     fields: [
+      {
+        key: "poisonItem",
+        label: POISON_ITEM_LABEL,
+        help: "背包里有指定的新毒时，KE 会在剧毒武器的列表里选择它。缺药时跳过施法。",
+        type: "string",
+      },
       {
         key: "lvl",
         label: "技能等级",
@@ -2389,8 +2419,10 @@ export function serializeConfig(doc: ConfigDoc): string {
       }
       for (const field of def.fields) {
         const value = block.fields[field.key];
-        if (value !== undefined && value !== "")
-          lines.push(`\t${field.key} ${normalizeFullWidth(value)}`);
+        if (value === undefined || value === "") continue;
+        if (field.key === "poisonItem" && !isPoisoningWeaponSkill(block.selector)) continue;
+        const normalized = field.key === "poisonItem" ? poisonItemId(value) ?? normalizeFullWidth(value) : normalizeFullWidth(value);
+        lines.push(`\t${field.key} ${normalized}`);
       }
       for (const [key, value] of Object.entries(block.conditions)) {
         if (value !== undefined && value !== "")
@@ -2441,12 +2473,36 @@ const NUMBER_PATTERN = /^-?\d+(?:\.\d+)?$/;
  * 覆盖：block 未选技能/物品、int 字段非整数、enum 取值越界、比较条件格式、
  * bool 非 0/1、物品数量条件格式、timeout 类非数字、标量 int。
  */
-export function validateConfigDoc(doc: ConfigDoc): string[] {
+function legacyPoisoningWeaponSettings(block: BlockValue): string {
+  const configured = (values: Record<string, string>) =>
+    Object.entries(values).filter(([, value]) => value.trim() !== "").sort();
+  return JSON.stringify([configured(block.fields), configured(block.conditions)]);
+}
+
+export function validateConfigDoc(doc: ConfigDoc, savedDoc?: ConfigDoc): string[] {
   const errors: string[] = [];
+  // 已保存且未改动的旧技能块允许随其它配置一起保存。
+  const savedWithoutPoison = new Map<string, number>();
+  for (const block of savedDoc?.blocks.useSelf_skill ?? []) {
+    if (!isPoisoningWeaponSkill(block.selector) || block.fields.poisonItem?.trim()) continue;
+    const key = legacyPoisoningWeaponSettings(block);
+    savedWithoutPoison.set(key, (savedWithoutPoison.get(key) ?? 0) + 1);
+  }
   for (const def of BLOCK_DEFS) {
     const blocks = doc.blocks[def.type] ?? [];
     blocks.forEach((block, index) => {
       const name = `${def.label}${blocks.length > 1 ? ` #${index + 1}` : ""}`;
+      if (def.type === "useSelf_skill" && isPoisoningWeaponSkill(block.selector)) {
+        const value = block.fields.poisonItem?.trim();
+        if (value && !poisonItemId(value)) {
+          errors.push(`「${name}」剧毒武器的「${POISON_ITEM_LABEL}」须选择一种新毒。`);
+        } else if (!value) {
+          const key = legacyPoisoningWeaponSettings(block);
+          const savedCount = savedWithoutPoison.get(key) ?? 0;
+          if (savedCount > 0) savedWithoutPoison.set(key, savedCount - 1);
+          else errors.push(`「${name}」剧毒武器未选择「${POISON_ITEM_LABEL}」。`);
+        }
+      }
       // monsters selectorKind 空值合法：autoSwitch 空 selector = 对所有怪生效
       if (
         def.selectorKind !== "none" &&
@@ -2563,7 +2619,7 @@ export function parseConfig(text: string): ConfigDoc {
     if (line === "" || line.startsWith("#") || line.startsWith("/*")) continue;
     if (line.endsWith("{")) {
       const head = line.slice(0, -1).trim();
-      const spaceIndex = head.indexOf(" ");
+      const spaceIndex = head.search(/\s/u);
       const type = spaceIndex >= 0 ? head.slice(0, spaceIndex) : head;
       const selector = spaceIndex >= 0 ? normalizeFullWidth(head.slice(spaceIndex + 1).trim()) : "";
       const def = BLOCK_DEFS.find((d) => d.type === type);
@@ -2579,7 +2635,11 @@ export function parseConfig(text: string): ConfigDoc {
       current = null;
       continue;
     }
-    const spaceIndex = line.indexOf(" ");
+    if (line === "poisonItem" && current?.type === "useSelf_skill" && isPoisoningWeaponSkill(current.block.selector)) {
+      current.block.fields.poisonItem = "";
+      continue;
+    }
+    const spaceIndex = line.search(/\s/u);
     if (spaceIndex <= 0) continue;
     const key = line.slice(0, spaceIndex);
     // 旧配置里可能已有全角符号，读入时直接归一化，保存后即为合法半角写法。
@@ -2587,6 +2647,13 @@ export function parseConfig(text: string): ConfigDoc {
     if (value === "") continue;
     if (current) {
       const def = BLOCK_DEFS.find((d) => d.type === current!.type);
+      if (key === "poisonItem") {
+        if (current.type === "useSelf_skill" && isPoisoningWeaponSkill(current.block.selector)
+          && (poisonItemId(value) || current.block.fields.poisonItem === undefined)) {
+          current.block.fields.poisonItem = value;
+        }
+        continue;
+      }
       if (def?.fields.some((f) => f.key === key))
         current.block.fields[key] = value;
       else if (isConditionKey(key)) current.block.conditions[key] = value;

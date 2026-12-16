@@ -63,6 +63,13 @@ const PROFILE_OPTIONS = {
   job_skill_groups: { '176': { '通用技能': [1], '一转技能': [29], '二转技能': [40, 41] } },
 };
 
+const POISON_OPTIONS = {
+  ...PROFILE_OPTIONS,
+  skills: [...PROFILE_OPTIONS.skills, { id: 2027, handle: 'GC_POISONINGWEAPON', name: 'Poisoningweapon', nameZh: '剧毒武器' }],
+  items: [...PROFILE_OPTIONS.items, ...['瘫痪毒药', '吸血毒药', '忘却毒药', '污染毒药', '神经毒药', '发热毒药', '爆笑毒药', '疲劳毒药']
+    .map((name, offset) => ({ id: 12717 + offset, name }))],
+};
+
 const MAPNAMES_FIXTURE = {
   generatedAt: '2026-10-25T00:00:00.000Z',
   source: {},
@@ -111,13 +118,13 @@ const MAP_MOBS_FIXTURE = {
 
 async function mountProfileEditor(
   configText = 'useSelf_skill 29 {\n\tlvl 10\n\twhenStatusActive EFST_BLESSING\n}\n',
-  opts?: { tab?: string; worldmap?: boolean; mapNames?: boolean; mapMobs?: boolean },
+  opts?: { tab?: string; worldmap?: boolean; mapNames?: boolean; mapMobs?: boolean; poison?: boolean },
 ) {
   const dom = new JSDOM('<main id="app"></main>', { url: 'http://localhost/ke/my' });
   vi.stubGlobal('document', dom.window.document);
   vi.stubGlobal('window', dom.window);
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
-    if (path === '/ke/options.json') return jsonResponse(PROFILE_OPTIONS);
+    if (path === '/ke/options.json') return jsonResponse(opts?.poison ? POISON_OPTIONS : PROFILE_OPTIONS);
     if (path === '/ke/mapnames.json') {
       return opts?.mapNames ? jsonResponse(MAPNAMES_FIXTURE) : new Response('not found', { status: 404 });
     }
@@ -272,6 +279,58 @@ describe("ke page", () => {
     expect(card.querySelector('.ke-block-head')?.textContent).toContain('加速术');
     card.querySelector<HTMLButtonElement>('.ke-block-head')!.click();
     expect(card.querySelector<HTMLInputElement>('.ke-picker input')?.value).toBe('加速术 (Incagi)');
+  });
+
+  it('编辑剧毒武器时显示八种新毒并保存选中的物品 ID', async () => {
+    const config = 'useSelf_skill GC_POISONINGWEAPON {\n\tlvl 5\n\tpoisonItem 12721\n}\n';
+    const { dom, root } = await mountProfileEditor(config, { poison: true });
+    root.querySelector<HTMLButtonElement>('.ke-block-head')!.click();
+    const picker = root.querySelector<HTMLSelectElement>('select[aria-label="使用的新毒"]')!;
+    expect(picker.value).toBe('12721');
+    expect(picker.parentElement?.textContent).toContain('自动选毒仅适用于支持此功能的 KE 脱机版');
+    expect(Array.from(picker.options).slice(1).map((option) => option.textContent)).toEqual(
+      POISON_OPTIONS.items.slice(2).map((item) => item.name),
+    );
+    picker.value = '12722';
+    picker.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    root.querySelector<HTMLButtonElement>('[data-action="save"]')!.click();
+    await vi.waitFor(() => {
+      const update = vi.mocked(fetch).mock.calls.find(([path, init]) => path === '/api/v1/ke/profiles/9' && init?.method === 'PUT');
+      expect(JSON.parse(String(update?.[1]?.body)).config_text).toContain('\tpoisonItem 12722\n');
+    });
+  });
+
+  it('旧方案里的空选毒块不会拦截其它配置保存', async () => {
+    const { dom, root } = await mountProfileEditor('useSelf_skill 2027 {\n\tlvl 5\n}\n', { poison: true });
+    const name = root.querySelector<HTMLInputElement>('#ke-profile-name')!;
+    name.value = '新方案名称';
+    name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    root.querySelector<HTMLButtonElement>('[data-action="save"]')!.click();
+    await vi.waitFor(() => {
+      const update = vi.mocked(fetch).mock.calls.find(([path, init]) => path === '/api/v1/ke/profiles/9' && init?.method === 'PUT');
+      expect(JSON.parse(String(update?.[1]?.body)).name).toBe('新方案名称');
+    });
+  });
+
+  it('把剧毒武器改为其它技能会移除毒药字段', async () => {
+    const { dom, root } = await mountProfileEditor('useSelf_skill 2027 {\n\tpoisonItem 12721\n}\n', { poison: true });
+    const card = root.querySelector<HTMLElement>('.ke-block-card')!;
+    card.querySelector<HTMLButtonElement>('.ke-block-head')!.click();
+    const input = card.querySelector<HTMLInputElement>('.ke-picker input')!;
+    input.value = '加速术';
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    const replacement = Array.from(card.querySelectorAll<HTMLElement>('.ke-picker-item'))
+      .find((item) => item.textContent?.includes('加速术'))!;
+    expect(replacement).toBeTruthy();
+    replacement.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true }));
+    expect(card.querySelector('select[aria-label="使用的新毒"]')).toBeNull();
+    root.querySelector<HTMLButtonElement>('[data-action="save"]')!.click();
+    await vi.waitFor(() => {
+      const update = vi.mocked(fetch).mock.calls.find(([path, init]) => path === '/api/v1/ke/profiles/9' && init?.method === 'PUT');
+      const config = JSON.parse(String(update?.[1]?.body)).config_text;
+      expect(config).toContain('useSelf_skill 29 {');
+      expect(config).not.toContain('poisonItem');
+    });
   });
 
   it('技能下拉按通用技能和职业转职阶段分组', async () => {

@@ -2,6 +2,40 @@ import { describe, expect, it } from 'vitest';
 import { BLOCK_DEFS, CONFIG_SCALARS, CONDITION_KEYS, defaultDoc, emptyDoc, parseConfig, serializeConfig, validateConfigDoc } from '../src/ke-schema';
 
 describe('ke config schema', () => {
+  it('only preserves a supported poison item on Poisoning Weapon blocks', () => {
+    for (const selector of ['2027', '+02027', 'GC_POISONINGWEAPON', '剧毒武器']) {
+      const doc = parseConfig(`useSelf_skill\t${selector} {\n\tpoisonItem\t12721\n}\n`);
+      expect(doc.blocks.useSelf_skill?.[0]?.fields.poisonItem).toBe('12721');
+      expect(validateConfigDoc(doc)).toEqual([]);
+      expect(serializeConfig(doc)).toContain('\tpoisonItem 12721\n');
+    }
+    const invalid = parseConfig('useSelf_skill 2027 {\n\tpoisonItem 12725\n}\n');
+    expect(validateConfigDoc(invalid)).toEqual([expect.stringContaining('使用的新毒')]);
+    const other = parseConfig('useSelf_skill 29 {\n\tpoisonItem 12721\n}\n');
+    expect(serializeConfig(other)).not.toContain('poisonItem');
+  });
+
+  it('respects explicit blank poison fields and preserves a valid value before an invalid duplicate', () => {
+    const text = (finalLine: string) => `useSelf_skill 2027 {\n\tpoisonItem 12721\n\t${finalLine}\n}\n`;
+    const cleared = parseConfig(text('poisonItem'));
+    expect(serializeConfig(cleared)).not.toContain('poisonItem');
+    expect(validateConfigDoc(cleared)).toEqual([expect.stringContaining('使用的新毒')]);
+    const fallback = parseConfig(text('poisonItem 12725'));
+    expect(serializeConfig(fallback)).toContain('\tpoisonItem 12721\n');
+    expect(validateConfigDoc(fallback)).toEqual([]);
+  });
+
+  it('allows an unchanged legacy rule without poison but requires poison for new or edited rules', () => {
+    const text = 'useSelf_skill 2027 {\n\tlvl 5\n}\n';
+    const saved = parseConfig(text);
+    const edited = parseConfig(`lockMap prontera\n${text}`);
+    expect(validateConfigDoc(edited, saved)).toEqual([]);
+    expect(validateConfigDoc(edited)).toEqual([expect.stringContaining('使用的新毒')]);
+    expect(validateConfigDoc(parseConfig(text + text), saved)).toHaveLength(1);
+    edited.blocks.useSelf_skill![0]!.fields.lvl = '4';
+    expect(validateConfigDoc(edited, saved)).toEqual([expect.stringContaining('使用的新毒')]);
+  });
+
   it('serializeConfig 只输出有值的标量，格式为 "key value"', () => {
     const doc = emptyDoc();
     doc.scalars = { lockMap: 'prt_fild08', attackAuto: '2', route_randomWalk: '1' };

@@ -8,7 +8,11 @@ import { keFetch } from "./ke-page";
 import { RequestError, userErrorMessage } from "./request-error";
 import { openWorldmapPicker } from "./ke-worldmap";
 import {
+  POISONING_WEAPON_SUPPORT,
+  POISON_ITEM_LABEL,
   defaultDoc,
+  isPoisoningWeaponSkill,
+  poisonItemOptions,
   serializeConfig,
   stripConfigComments,
   validateConfigDoc,
@@ -442,6 +446,7 @@ export function mountKeSetupGuidePage(root: HTMLElement): void {
     on: { attack: true, basic: true, potion: true, wing: true, loot: true, mount: true } as Record<SwitchKey, boolean>,
     atk: new Map<string, boolean>(),
     buff: new Map<string, boolean>(),
+    poisonItem: "",
     scope: new Map<string, "all" | "pick">(),
     picks: new Map<string, Set<string>>(),
     rules: new Map<string, ItemRule>(),
@@ -606,6 +611,7 @@ export function mountKeSetupGuidePage(root: HTMLElement): void {
     const atks = attackSkills();
     state.atk.clear();
     state.buff.clear();
+    state.poisonItem = "";
     state.scope.clear();
     state.picks.clear();
     // 所有技能默认都不勾选：用户自己在攻击/辅助列表里勾（勾完立即反映到生成的配置）。
@@ -851,6 +857,27 @@ export function mountKeSetupGuidePage(root: HTMLElement): void {
         <span class="ksg-elem ksg-phys">${CAT_LABEL[sk.cat]}</span>
       </div>`).join("")
       : `<p class="ksg-hint" style="margin:0">该流派没有需要常驻的 buff。</p>`;
+    const poisonSkill = skills.find((skill) => isPoisoningWeaponSkill(skill.id) && state.buff.get(skill.name));
+    const poisonRow = Array.from(list.querySelectorAll<HTMLElement>(".ksg-sk"))
+      .find((row) => row.dataset.id === poisonSkill?.name);
+    if (poisonRow) {
+      const choices = poisonItemOptions(options?.items ?? []);
+      poisonRow.insertAdjacentHTML("afterend", `<label class="ksg-hint">
+        ${POISON_ITEM_LABEL}
+        <select class="ksg-job-select" id="ksgPoisonItem">
+          <option value="">请选择新毒</option>
+          ${choices.map(({ value, label }) => `<option value="${esc(value)}">${esc(label)}</option>`).join("")}
+        </select>
+        <small>${POISONING_WEAPON_SUPPORT}</small>
+      </label>`);
+      const select = $<HTMLSelectElement>("#ksgPoisonItem")!;
+      select.value = state.poisonItem;
+      select.addEventListener("change", () => {
+        state.poisonItem = select.value;
+        renderOutput();
+        if (!modal.hidden) renderCode();
+      });
+    }
     for (const row of $$("#ksgBuffList .ksg-sk")) {
       const toggle = (): void => {
         const id = row.getAttribute("data-id") ?? "";
@@ -1027,7 +1054,9 @@ export function mountKeSetupGuidePage(root: HTMLElement): void {
     for (const sk of buffSkills()) {
       if (!state.buff.get(sk.name)) continue;
       const special = SKILL_SPECIALS[sk.name];
-      const fields = { lvl: String(sk.lv) };
+      const poisoningWeapon = isPoisoningWeaponSkill(sk.id);
+      const fields: Record<string, string> = { lvl: String(sk.lv) };
+      if (poisoningWeapon && state.poisonItem) fields.poisonItem = state.poisonItem;
       if (!special?.partyOnly) {
         if (special?.selfStatusConds?.length) {
           // KE 条件之间是「且」，痊愈术按可解除的状态拆成多个块。
@@ -1039,6 +1068,7 @@ export function mountKeSetupGuidePage(root: HTMLElement): void {
         } else {
           const conditions: Record<string, string> = {};
           for (const c of sk.conds) conditions[c.k] = c.v;
+          if (poisoningWeapon) conditions.whenStatusInactive ??= "EFST_POISONINGWEAPON";
           selfBlocks.push({ selector: sk.id, fields, conditions });
         }
       }
