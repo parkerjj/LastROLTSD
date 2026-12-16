@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { JSDOM } from 'jsdom';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CONTROL_SCHEMAS,
   TIMEOUT_DEFAULT_OVERRIDES,
@@ -12,8 +13,10 @@ import {
 } from '../src/ke-controls';
 import { buildJobsFromOptions, presetOf, SKILL_SPECIALS, type JobData } from '../src/ke-jobs';
 import { maxLvlOfHandle } from '../src/ke-skill-max';
+import { mountKeSetupGuidePage } from '../src/ke-setup-guide-page';
 import {
   defaultDoc,
+  isPoisoningWeaponSkill,
   parseConfig,
   serializeConfig,
   stripConfigComments,
@@ -34,6 +37,7 @@ const options = JSON.parse(readFileSync(resolve(KE_DIR, 'options.json'), 'utf8')
   jobs?: Record<string, string>;
   jobs_zh?: Record<string, string>;
   skills?: SkillEntry[];
+  items?: { id: number; name: string }[];
   job_skills?: Record<string, number[]>;
   job_skill_groups?: Record<string, Record<string, number[]>>;
 };
@@ -75,7 +79,8 @@ function configFor(job: JobData): ConfigDoc {
   const partyBlocks: BlockValue[] = [];
   for (const aux of job.aux) {
     const special = SKILL_SPECIALS[aux.n];
-    const fields = { lvl: lvlOf(aux.n) };
+    const fields: Record<string, string> = { lvl: lvlOf(aux.n) };
+    if (isPoisoningWeaponSkill(aux.n)) fields.poisonItem = '12721';
     if (!special?.partyOnly) {
       if (special?.selfStatusConds?.length) {
         // 痊愈术按可解除状态拆成多块（KE 条件之间是「且」）。
@@ -131,6 +136,44 @@ function controlTexts(doc: ControlDoc): Record<string, string> {
 }
 
 describe('KE 按职业生成的配置合法性（无需游戏账号）', () => {
+  it('一键配置必须选毒才可保存，选毒后预览写入物品 ID 和补放条件', async () => {
+    const dom = new JSDOM('<main id="app"></main>', {
+      url: 'http://localhost/ke/my/create/setup-guide?demo=1&job=4065&nid=3',
+    });
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+      const body = path === '/ke/options.json' ? options
+        : path === '/ke/skill-types.json' ? { skills: kinds }
+        : path === '/ke/map-mobs.json' ? { maps: {} }
+        : {};
+      return Response.json(body);
+    }));
+    try {
+      const root = dom.window.document.querySelector<HTMLElement>('#app')!;
+      mountKeSetupGuidePage(root);
+      const row = () => root.querySelector<HTMLElement>('#ksgBuffList [data-id="剧毒武器"]');
+      await vi.waitFor(() => expect(row()).not.toBeNull());
+      row()!.click();
+      const select = root.querySelector<HTMLSelectElement>('#ksgPoisonItem')!;
+      expect(select.options).toHaveLength(9);
+      expect(select.parentElement?.textContent).toContain('自动选毒仅适用于支持此功能的 KE 脱机版');
+      root.querySelector<HTMLButtonElement>('#ksgSaveBtn')!.click();
+      expect(root.querySelector('#ksgState')?.textContent).toContain('未选择「使用的新毒」');
+      select.value = '12721';
+      select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      const config = root.querySelector('#ksgCode')?.textContent ?? '';
+      expect(config).toContain('useSelf_skill 2027 {');
+      expect(config).toContain('\tpoisonItem 12721');
+      expect(config).toContain('\twhenStatusInactive EFST_POISONINGWEAPON');
+      root.querySelector<HTMLButtonElement>('#ksgSaveBtn')!.click();
+      expect(root.querySelector('#ksgState')?.textContent).toContain('已生成并激活');
+    } finally {
+      dom.window.close();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('默认配置：卡住瞬移开启，坐下 SP 默认 15%~80%', () => {
     const doc = defaultDoc();
     expect(doc.scalars.teleportAuto_unstuck).toBe('1');

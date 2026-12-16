@@ -8,12 +8,17 @@ import { copyText } from "./clipboard";
 import {
   BLOCK_DEFS,
   CONFIG_SCALARS,
+  POISONING_WEAPON_SKILL_ID,
+  POISONING_WEAPON_SUPPORT,
   conditionGroupLabel,
   conditionKeysOf,
   defaultDoc,
   emptyDoc,
+  isPoisoningWeaponSkill,
   normalizeFullWidth,
   parseConfig,
+  poisonItemId,
+  poisonItemOptions,
   serializeConfig,
   validateConfigDoc,
   type BlockDef,
@@ -659,6 +664,7 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
   let approvingKey: string | null = null;
   let editingId: number | null = null;
   let configDoc: ConfigDoc = emptyDoc();
+  let savedConfigDoc: ConfigDoc | undefined;
   let options: KeOptions | null = null;
   // 地图代码 → 中文名（/ke/mapnames.json），以及中文名反向索引；缺失时回退显示代码。
   let mapNames: Record<string, string> = {};
@@ -4252,6 +4258,7 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
       for (const fieldDef of def.fields) {
         // noSmartHeal 仅对治愈术（技能 ID 28）显示
         if (fieldDef.key === 'noSmartHeal' && block.selector !== '28') continue;
+        if (fieldDef.key === "poisonItem" && !isPoisoningWeaponSkill(block.selector)) continue;
         fields.appendChild(renderBlockField(fieldDef, block));
       }
     }
@@ -4287,23 +4294,27 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
         );
         const pool =
           def.selectorKind === "skill" ? skillOptions() : itemOptions();
-        if (def.selectorKind === "skill" && block.selector) {
+        const selected = def.type === "useSelf_skill" && isPoisoningWeaponSkill(block.selector)
+          ? POISONING_WEAPON_SKILL_ID
+          : block.selector;
+        if (def.selectorKind === "skill" && selected) {
           const savedSkill = options?.skills.find(
-            (skill) => String(skill.id) === block.selector,
+            (skill) => String(skill.id) === selected,
           );
           if (
             savedSkill &&
-            !pool.some((option) => option.value === block.selector)
+            !pool.some((option) => option.value === selected)
           ) {
             pool.unshift({
               label: skillLabel(savedSkill),
-              value: block.selector,
+              value: selected,
               group: "已保存技能",
             });
           }
         }
-        const picker = createPicker(pool, block.selector, (value) => {
+        const picker = createPicker(pool, selected, (value) => {
           block.selector = value;
+          if (def.type === "useSelf_skill" && !isPoisoningWeaponSkill(value)) delete block.fields.poisonItem;
           markDirty();
           updatePreview();
           const chips = card.querySelectorAll<HTMLElement>(
@@ -4336,6 +4347,27 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
     const field = document.createElement("div");
     field.className = "ke-field";
     field.appendChild(helpTip(fieldDef.label, fieldDef.help));
+    if (fieldDef.key === "poisonItem") {
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", fieldDef.label);
+      for (const { value, label } of [{ value: "", label: "请选择新毒" }, ...poisonItemOptions(options?.items ?? [])]) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = label;
+        select.appendChild(option);
+      }
+      select.value = poisonItemId(block.fields.poisonItem ?? "") ?? "";
+      select.addEventListener("change", () => {
+        if (select.value) block.fields.poisonItem = select.value;
+        else delete block.fields.poisonItem;
+        markDirty();
+        updatePreview();
+      });
+      const support = document.createElement("small");
+      support.textContent = POISONING_WEAPON_SUPPORT;
+      field.append(select, support);
+      return field;
+    }
     if (fieldDef.type === "monsters") {
       field.appendChild(
         createMonsterChipsEditor(
@@ -5637,6 +5669,7 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
     formError.hidden = true;
     editor.hidden = false;
     editingId = id;
+    savedConfigDoc = undefined;
     showAllSkills = false;
     activeTab = "route";
     appliedMapPreset = null;
@@ -5664,6 +5697,7 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
       sharingControls.reset(profile.sharing ?? null);
       nameInput.value = profile.name;
       configDoc = parseConfig(profile.config_text);
+      savedConfigDoc = structuredClone(configDoc);
       controlDoc = emptyControlDoc();
       const profileText: Record<string, string> = {
         "mon_control.txt": profile.mon_control ?? "",
@@ -5690,6 +5724,7 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
       sharingControls.reset(profile.sharing ?? null);
       nameInput.value = profile.name;
       configDoc = parseConfig(profile.config_text);
+      savedConfigDoc = structuredClone(configDoc);
       controlDoc = emptyControlDoc();
       const profileText: Record<string, string> = {
         "mon_control.txt": profile.mon_control ?? "",
@@ -5986,7 +6021,7 @@ export function mountKePage(root: HTMLElement, store: AuthStore = authStore): ()
     }
     formError.hidden = true;
     // 保存前校验：格式/取值错误的配置项逐条列出并阻止保存，避免写坏 config.txt。
-    const configErrors = validateConfigDoc(configDoc);
+    const configErrors = validateConfigDoc(configDoc, savedConfigDoc);
     // 同步校验 control 文件：每行必须选择对象且必填列齐全（items≥4 项、pickup≥2 项、mon≥2 项）。
     const controlErrors = validateControlDoc(controlDoc);
     const allErrors = [...configErrors, ...controlErrors];
