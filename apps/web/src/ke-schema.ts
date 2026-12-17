@@ -1113,7 +1113,7 @@ export interface BlockValue {
 
 export const POISONING_WEAPON_SKILL_ID = "2027";
 export const POISON_ITEM_LABEL = "使用的新毒";
-export const POISONING_WEAPON_SUPPORT = "自动选毒仅适用于支持此功能的 KE 脱机版。";
+export const POISONING_WEAPON_SUPPORT = "新版 KE 网页版和脱机版均支持自动选毒，背包里需携带指定的新毒。";
 const POISON_ITEM_IDS = Array.from({ length: 8 }, (_, offset) => 12717 + offset);
 
 export function isPoisoningWeaponSkill(selector: string): boolean {
