@@ -157,7 +157,7 @@ describe('KE 按职业生成的配置合法性（无需游戏账号）', () => {
       row()!.click();
       const select = root.querySelector<HTMLSelectElement>('#ksgPoisonItem')!;
       expect(select.options).toHaveLength(9);
-      expect(select.parentElement?.textContent).toContain('自动选毒仅适用于支持此功能的 KE 脱机版');
+      expect(select.parentElement?.textContent).toContain('新版 KE 网页版和脱机版均支持自动选毒');
       root.querySelector<HTMLButtonElement>('#ksgSaveBtn')!.click();
       expect(root.querySelector('#ksgState')?.textContent).toContain('未选择「使用的新毒」');
       select.value = '12721';

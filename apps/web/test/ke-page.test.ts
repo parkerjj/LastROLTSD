@@ -287,7 +287,7 @@ describe("ke page", () => {
     root.querySelector<HTMLButtonElement>('.ke-block-head')!.click();
     const picker = root.querySelector<HTMLSelectElement>('select[aria-label="使用的新毒"]')!;
     expect(picker.value).toBe('12721');
-    expect(picker.parentElement?.textContent).toContain('自动选毒仅适用于支持此功能的 KE 脱机版');
+    expect(picker.parentElement?.textContent).toContain('新版 KE 网页版和脱机版均支持自动选毒');
     expect(Array.from(picker.options).slice(1).map((option) => option.textContent)).toEqual(
       POISON_OPTIONS.items.slice(2).map((item) => item.name),
     );
