@@ -142,18 +142,20 @@ describe.skipIf(!runMysqlTests)('托管管理后台 × MySQL（迁移 034）', (
       expect(overview.instances.map((item) => [item.id, item.state])).toEqual([[none, 'backoff'], [full, 'starting'], [broken, 'disabled']]);
       expect(overview.instances[0]).toMatchObject({ reason: 'busy', reason_at: now, reason_agent: AGENT_A, retry_at: now + 5, map: null, base_level: null, status_at: null });
       expect(overview.instances[1]).toMatchObject({ char_name: 'Char1000001', map: 'prt_fild08', base_level: 98, job_level: 46, agent_id: AGENT_A, user: { id: alice, display_name: 'alice', email: 'alice@example.test' }, reason: null });
-      expect(overview.instances[2]).toMatchObject({ disabled_reason: '违规', map: null, status_at: now });
+      expect(overview.instances[2]).toMatchObject({ disabled_reason: '违规', stop_reason: null, map: null, status_at: now });
 
       const detail = await reads.detail(full);
       expect(detail).toMatchObject({
-        instance: { id: full, state: 'starting', status, job_id: 4016, game_account_masked: 'ac****01' }, deaths: [],
+        instance: { id: full, state: 'starting', status, game_account_masked: 'ac****01' }, deaths: [],
         entitlement: { eligible: true, cap: 3, used: 2 },
       });
       expect(detail.siblings.map((item) => [item.id, item.state])).toEqual(expect.arrayContaining([[none, 'backoff'], [broken, 'disabled']]));
       expect(detail.siblings).toHaveLength(2);
-      expect((await reads.detail(broken)).instance).toMatchObject({ status: null, job_id: null });
+      expect((await reads.detail(broken)).instance).toMatchObject({ status: null });
       await expect(reads.detail('11111111-1111-4111-8111-111111111111')).rejects.toMatchObject({ code: 'KE_INSTANCE_NOT_FOUND', status: 404 });
       expect(JSON.stringify([overview, detail])).not.toMatch(/acct1000001|pw-100000|password/u);
+      await service.stop(String(alice), full);
+      expect((await reads.detail(full)).instance).toMatchObject({ state: 'stopping', stop_reason: 'user' });
     });
   }, 120_000);
 

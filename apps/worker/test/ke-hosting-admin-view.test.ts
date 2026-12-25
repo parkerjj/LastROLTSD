@@ -48,7 +48,7 @@ it('游戏账号打码：短账号全部打码，不泄露长度', () => {
 it('列表顺序：需要处理 → 等待重连 → 排队或切换中 → 其余；同组内近期失败的在前，再按角色名，不随租约刷新跳动', () => {
   const view = (id: string, state: HostedState, patch: Partial<InstanceView> = {}): InstanceView => ({
     id, state, char_name: id, nid: 3, base_level: null, job_level: null, map: null, agent_id: null,
-    user: { id: 1, display_name: 'u', email: 'u@example.test' }, retry_at: null, reason: null, reason_at: null, reason_agent: null, disabled_reason: null, status_at: null, ...patch,
+    user: { id: 1, display_name: 'u', email: 'u@example.test' }, retry_at: null, reason: null, reason_at: null, reason_agent: null, disabled_reason: null, stop_reason: null, status_at: null, ...patch,
   });
   const sorted = [
     view('b-run', 'running'), view('stopped', 'stopped'), view('a-run', 'running'), view('moving', 'migrating'), view('queue', 'queued'),

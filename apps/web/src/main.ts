@@ -91,6 +91,7 @@ const isKeDevicePage = /^\/ke\/device\/?$/u.test(pathname);
 const isProfileHallPage = /^\/ke\/hall\/?$/u.test(pathname);
 // 管理员后台刻意不进导航；账号页只对 permission_level >= 100 的账号显示入口。
 const isAdminPage = /^\/account\/admin\/?$/u.test(pathname);
+const isAdminHostingPage = /^\/account\/admin\/hosting\/?$/u.test(pathname);
 // 会员定价页刻意不进导航，只能通过 URL 直达。
 const isVipPage = /^\/vip\/price\/?$/u.test(pathname);
 const isTermsPage = /^\/terms\/?$/u.test(pathname);
@@ -1200,6 +1201,7 @@ else if (isKePage) {
 else if (isKeDevicePage) mountLazy(() => import("./ke-device-page").then((m) => m.mountKeDevicePage));
 else if (isProfileHallPage) mountLazy(() => import("./profile-hall-page").then((m) => m.mountProfileHall));
 else if (isAdminPage) mountLazy(() => import("./admin-page").then((m) => m.mountAdminPage));
+else if (isAdminHostingPage) mountLazy(() => import("./admin-hosting-page").then((m) => m.mountAdminHostingPage));
 else if (isVipPage) mountLazy(() => import("./vip-page").then((m) => m.mountVipPage));
 else if (isTermsPage) mountLazy(() => import("./terms-page").then((m) => m.mountTermsPage));
 else if (isPrivacyPage) mountLazy(() => import("./privacy-page").then((m) => m.mountPrivacyPage));

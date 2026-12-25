@@ -35,6 +35,7 @@ export interface InstanceView {
   reason_at: number | null;
   reason_agent: string | null;
   disabled_reason: string | null;
+  stop_reason: string | null;
   status_at: number | null;
 }
 
@@ -46,7 +47,7 @@ export interface HostingOverview {
 }
 
 export interface HostingDetail {
-  instance: InstanceView & { status: unknown; job_id: number | null; game_account_masked: string };
+  instance: InstanceView & { status: unknown; game_account_masked: string };
   deaths: { died_at: number; map: string; killer_name: string; skill_name: string }[];
   entitlement: { eligible: boolean; hosting_expires_at: number | null; cap: number; used: number };
   siblings: { id: string; char_name: string; state: HostedState }[];

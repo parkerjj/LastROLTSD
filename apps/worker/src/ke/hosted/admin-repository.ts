@@ -45,7 +45,7 @@ function toView(row: MysqlRow): InstanceView {
     reason: failed ? textOrNull(row.last_error) : null,
     reason_at: failed ? numOrNull(row.last_error_at) : null,
     reason_agent: failed ? textOrNull(row.last_error_agent) : null,
-    disabled_reason: disabledReason, status_at: numOrNull(row.status_at),
+    disabled_reason: disabledReason, stop_reason: textOrNull(row.stop_reason), status_at: numOrNull(row.status_at),
   };
 }
 
@@ -102,12 +102,11 @@ export function createHostingAdminReads(
       const view = toView(row);
       const snapshot = await database.first<MysqlRow>('SELECT status_json FROM ke_instance_status WHERE instance_id = ?', [instanceId]);
       const status = parseStatus(textOrNull(snapshot?.status_json));
-      const jobId = (status?.character as { job_id?: unknown } | null | undefined)?.job_id;
       const deaths = await createDeathRepository(database).list(instanceId, RECENT_DEATHS);
       const eligibility = await hosted.eligibility(String(view.user.id));
       const siblings = await repository.transaction((tx) => tx.listHostedByUser(view.user.id));
       return {
-        instance: { ...view, status, job_id: typeof jobId === 'number' ? jobId : null, game_account_masked: maskAccount(String(row.game_account)) },
+        instance: { ...view, status, game_account_masked: maskAccount(String(row.game_account)) },
         deaths: deaths.map((item) => ({ died_at: item.diedAt, map: item.map, killer_name: item.killerName, skill_name: item.skillName })),
         entitlement: { eligible: eligibility.eligible, hosting_expires_at: eligibility.hosting_expires_at, cap: eligibility.cap, used: eligibility.hosted_count },
         siblings: siblings.filter((item) => item.instanceId !== instanceId).map((item) => ({ id: item.instanceId, char_name: item.charName, state: hostedState(item) })),
