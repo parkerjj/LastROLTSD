@@ -43,6 +43,13 @@ import { createActivityRepository } from './activity/repository';
 import { ACTIVITY_RETENTION_MS } from './activity/types';
 import { createKeRepository } from './ke/repository';
 import { runHostedTick } from './ke/hosted/cron';
+import { notifyAgents } from './ke/hosted/agent-hub';
+import { createHostingAdminReads } from './ke/hosted/admin-repository';
+import { registerHostingAdminRoutes, type HostingAdminDeps } from './ke/hosted/admin-router';
+import { createHostingAdminActions } from './ke/hosted/admin-service';
+import { createHostedRepository } from './ke/hosted/repository';
+import { createHostedService } from './ke/hosted/service';
+import { resolveKeConfig } from './ke/config';
 import { createDeathRepository } from './ke/death/repository';
 
 // Durable Object 类必须从入口模块导出，Wrangler 才能找到（绑定未启用时它不会被实例化）。
@@ -56,6 +63,7 @@ import { runAuthJobTick } from './auth/jobs';
 import { consumeMailWakeBatch, createMailWake, isMailWakeMessage } from './auth/mail-wake';
 import { mysqlErrorContext } from './db/mysql-error-context';
 import { createAdminRepository } from './admin/repository';
+import { createAdminGuard } from './admin/guard';
 import { registerAdminAccountRoutes, type AdminAuthServices } from './admin/router';
 import { createAdminService } from './admin/service';
 import { createTransferRepository } from './admin/transfer-repository';
@@ -165,10 +173,13 @@ export function createApp(env: AppEnv, injectedDatabase?: MysqlDatabase, context
       auth: guestbookAuthServices(database, env),
       activity,
     });
+    const adminService = createAdminService(createAdminRepository(database));
+    const adminAuth = adminAuthServices(database, env, wakeMail);
+    registerHostingAdminRoutes(app, createAdminGuard(adminService, adminAuth), hostingAdminDeps(database, env));
     registerAdminAccountRoutes(
       app,
-      createAdminService(createAdminRepository(database)),
-      adminAuthServices(database, env, wakeMail),
+      adminService,
+      adminAuth,
       createTransferService(createTransferRepository(database), createActivityRepository(database)),
       createAppFlagsAdmin(database),
       (days) => createDeathRepository(database).stats(Date.now() - days * 24 * 3600 * 1000),
@@ -503,6 +514,23 @@ function adminAuthServices(database: MysqlDatabase, env: AppEnv, wakeMail?: () =
       authenticate: (request) => sessions.authenticate(request),
       assertSession: (request, identity) => assertCsrf(request, config, 'session', identity),
       setPassword: (actorId, targetUserId, newPassword, requestId) => actions.adminSetPassword(actorId, targetUserId, newPassword, requestId),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 与托管定时任务相同的配置来源；账号服务未启用或配置有误时返回 null，接口回 503。 */
+function hostingAdminDeps(database: MysqlDatabase, env: AppEnv): HostingAdminDeps | null {
+  try {
+    const authConfig = resolveAuthConfig(env);
+    if (!authConfig.enabled) return null;
+    const repository = createHostedRepository(database);
+    const service = createHostedService(repository, resolveKeConfig(env, authConfig), () => Date.now());
+    return {
+      actions: createHostingAdminActions(repository, service),
+      reads: createHostingAdminReads(database, repository, service),
+      notify: (agentIds) => notifyAgents(env.AGENT_HUB, agentIds),
     };
   } catch {
     return null;

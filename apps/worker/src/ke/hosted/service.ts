@@ -110,7 +110,18 @@ export interface TickSummary {
 }
 
 /** 管理员操作的审计：与业务变更同一事务，只在状态真的改变时调用。 */
-export type HostedAudit = (tx: HostedTx, row: HostedRow) => Promise<void>;
+export interface HostedAudit {
+  actorId: number;
+  write(tx: HostedTx, row: HostedRow): Promise<void>;
+}
+
+/**
+ * 事务的第一步：锁好所有涉及的用户行（按 ID 从小到大）。审计表对用户表有外键，写审计会锁操作者的用户行；
+ * 等改过托管表再去锁，会与该管理员自己的托管操作互相等待而死锁。
+ */
+export async function lockUsers(tx: HostedTx, ...userIds: number[]): Promise<void> {
+  for (const id of [...new Set(userIds)].sort((a, b) => a - b)) await tx.ke.lockUser(id);
+}
 
 export interface HostedService {
   eligibility(userId: string): Promise<{ eligible: boolean; slots: number; has_hosting: boolean; hosting_expires_at: number | null; cap: number; hosted_count: number }>;
@@ -341,7 +352,7 @@ export function createHostedService(
       const owner = Number(userId);
       const timestamp = now();
       const outcome = await repository.transaction(async (tx): Promise<Denied | { notify: string[] }> => {
-        await tx.ke.lockUser(owner);
+        await lockUsers(tx, owner, ...(audit ? [audit.actorId] : []));
         const row = await tx.findHosted(instanceId);
         if (row === null || row.userId !== owner) throw notFound();
         const hosting = await tx.ke.readHostingEntitlement(owner, timestamp);
@@ -369,8 +380,7 @@ export function createHostedService(
         if ((await tx.listAssignedByCharacter(row, instanceId)).length > 0 || !await tx.markRunning(instanceId, timestamp)) {
           throw new KeFailure('KE_HOSTED_CHARACTER_BUSY', 409, '该角色已有运行中的托管实例');
         }
-        // 审计的外键会锁操作者的用户行，必须先于调度去锁 agent 行（锁顺序：用户 → agent）。
-        await audit?.(tx, row);
+        await audit?.write(tx, row);
         const agentId = await schedule(tx, { ...row, desired: 'running', assignedAgent: null, moveTarget: null }, timestamp);
         return { notify: agentId === null ? [] : [agentId] };
       });
@@ -378,17 +388,17 @@ export function createHostedService(
       return outcome;
     },
 
-    async stop(userId, instanceId, options = {}) {
+    async stop(userId, instanceId, { reason = 'user', audit } = {}) {
       const owner = Number(userId);
       const timestamp = now();
       return repository.transaction(async (tx) => {
-        await tx.ke.lockUser(owner);
+        await lockUsers(tx, owner, ...(audit ? [audit.actorId] : []));
         const row = await tx.findHosted(instanceId);
         if (row === null || row.userId !== owner) throw notFound();
         const notify = row.assignedAgent === null ? [] : [row.assignedAgent];
-        if (row.desired === 'stopped' && (row.assignedAgent === null || options.reason === 'admin')) return { notify };
-        await tx.markStopped(instanceId, options.reason ?? 'user', timestamp);
-        await options.audit?.(tx, row);
+        if (row.desired === 'stopped' && (row.assignedAgent === null || reason === 'admin')) return { notify };
+        await tx.markStopped(instanceId, reason, timestamp);
+        await audit?.write(tx, row);
         return { notify };
       });
     },
@@ -397,14 +407,14 @@ export function createHostedService(
       const owner = Number(userId);
       const timestamp = now();
       return repository.transaction(async (tx) => {
-        await tx.ke.lockUser(owner);
+        await lockUsers(tx, owner, ...(audit ? [audit.actorId] : []));
         const row = await tx.findHosted(instanceId);
         if (row === null || row.userId !== owner) throw notFound();
         // 没有进程在运行（已停止、排队中、还没分配）：新进程启动时本来就会拉取最新配置，不需要也无法同步。
         if (row.desired !== 'running' || row.assignedAgent === null || row.migratingSince !== null || !await tx.requestConfigSync(instanceId, timestamp)) {
           throw new KeFailure('KE_HOSTED_NOT_RUNNING', 409, '托管实例还没有运行，启动后会自动使用最新配置');
         }
-        await audit?.(tx, row);
+        await audit?.write(tx, row);
         return { notify: [row.assignedAgent] };
       });
     },

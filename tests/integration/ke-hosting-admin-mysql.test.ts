@@ -17,7 +17,7 @@ const runMysqlTests = Boolean(process.env.MYSQL_TEST_URL) || requireMysqlTests;
 
 const AGENT_A = 'agt_0000000000000000000000a1';
 const AGENT_B = 'agt_0000000000000000000000b2';
-const ROUNDS = 20;
+const ROUNDS = 60;
 
 const { privateKey } = generateKeyPairSync('ed25519');
 const config: KeConfig = {
