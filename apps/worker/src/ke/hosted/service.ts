@@ -109,15 +109,18 @@ export interface TickSummary {
   enforced: number;
 }
 
+/** 管理员操作的审计：与业务变更同一事务，只在状态真的改变时调用。 */
+export type HostedAudit = (tx: HostedTx, row: HostedRow) => Promise<void>;
+
 export interface HostedService {
   eligibility(userId: string): Promise<{ eligible: boolean; slots: number; has_hosting: boolean; hosting_expires_at: number | null; cap: number; hosted_count: number }>;
   list(userId: string): Promise<HostedItemView[]>;
   create(userId: string, input: CreateHostedInput): Promise<{ id: string }>;
   remove(userId: string, instanceId: string): Promise<void>;
-  start(userId: string, instanceId: string): Promise<{ notify: string[] }>;
-  stop(userId: string, instanceId: string): Promise<{ notify: string[] }>;
+  start(userId: string, instanceId: string, audit?: HostedAudit): Promise<{ notify: string[] }>;
+  stop(userId: string, instanceId: string, options?: { reason?: 'user' | 'admin'; audit?: HostedAudit }): Promise<{ notify: string[] }>;
   /** 同步并重载配置：通知托管服务器让子进程重新拉取配置并 reload all；实例没在运行时返回 409。 */
-  syncConfig(userId: string, instanceId: string): Promise<{ notify: string[] }>;
+  syncConfig(userId: string, instanceId: string, audit?: HostedAudit): Promise<{ notify: string[] }>;
 
   authenticateAgent(input: { headers: Headers; method: string; pathAndQuery: string; body: Uint8Array }): Promise<AgentRow>;
   lease(agent: AgentRow, input: LeaseInput): Promise<LeaseResponse>;
@@ -333,7 +336,7 @@ export function createHostedService(
       });
     },
 
-    async start(userId, instanceId) {
+    async start(userId, instanceId, audit) {
       if (config.hostedCredentialKey === null) throw unavailable();
       const owner = Number(userId);
       const timestamp = now();
@@ -366,27 +369,31 @@ export function createHostedService(
         if ((await tx.listAssignedByCharacter(row, instanceId)).length > 0 || !await tx.markRunning(instanceId, timestamp)) {
           throw new KeFailure('KE_HOSTED_CHARACTER_BUSY', 409, '该角色已有运行中的托管实例');
         }
-        const agentId = await schedule(tx, { ...row, desired: 'running', assignedAgent: null }, timestamp);
+        // 审计的外键会锁操作者的用户行，必须先于调度去锁 agent 行（锁顺序：用户 → agent）。
+        await audit?.(tx, row);
+        const agentId = await schedule(tx, { ...row, desired: 'running', assignedAgent: null, moveTarget: null }, timestamp);
         return { notify: agentId === null ? [] : [agentId] };
       });
       if (isDenied(outcome)) throw outcome.denied;
       return outcome;
     },
 
-    async stop(userId, instanceId) {
+    async stop(userId, instanceId, options = {}) {
       const owner = Number(userId);
       const timestamp = now();
       return repository.transaction(async (tx) => {
         await tx.ke.lockUser(owner);
         const row = await tx.findHosted(instanceId);
         if (row === null || row.userId !== owner) throw notFound();
-        if (row.desired === 'stopped' && row.assignedAgent === null) return { notify: [] };
-        await tx.markStopped(instanceId, 'user', timestamp);
-        return { notify: row.assignedAgent === null ? [] : [row.assignedAgent] };
+        const notify = row.assignedAgent === null ? [] : [row.assignedAgent];
+        if (row.desired === 'stopped' && (row.assignedAgent === null || options.reason === 'admin')) return { notify };
+        await tx.markStopped(instanceId, options.reason ?? 'user', timestamp);
+        await options.audit?.(tx, row);
+        return { notify };
       });
     },
 
-    async syncConfig(userId, instanceId) {
+    async syncConfig(userId, instanceId, audit) {
       const owner = Number(userId);
       const timestamp = now();
       return repository.transaction(async (tx) => {
@@ -397,6 +404,7 @@ export function createHostedService(
         if (row.desired !== 'running' || row.assignedAgent === null || row.migratingSince !== null || !await tx.requestConfigSync(instanceId, timestamp)) {
           throw new KeFailure('KE_HOSTED_NOT_RUNNING', 409, '托管实例还没有运行，启动后会自动使用最新配置');
         }
+        await audit?.(tx, row);
         return { notify: [row.assignedAgent] };
       });
     },

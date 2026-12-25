@@ -122,6 +122,13 @@ export function orderForMove(ranked: readonly SchedulableAgent[], prefer: string
 }
 
 export const AGENT_LEASE_MS = 30 * 60 * 1000;
+/** 管理页的“在线”：agent 每分钟租约一次，漏掉两次以上才算失联。 */
+export const AGENT_ONLINE_MS = 3 * 60 * 1000;
+
+export function agentOnline(agent: { status: string; lastSeen: number | null }, now: number): boolean {
+  return agent.status !== 'down' && agent.lastSeen !== null && now - agent.lastSeen <= AGENT_ONLINE_MS;
+}
+
 /** 判故障前的余量：吸收请求往返与优雅停止耗时（agent 先自我围栏，LTSD 后改派）。 */
 export const AGENT_FAILOVER_MARGIN_MS = 3 * 60 * 1000;
 /** “Worker 正常”的证据窗口：此窗口内有其他 agent 续租或任一实例心跳，才允许判某个 agent 故障。 */
