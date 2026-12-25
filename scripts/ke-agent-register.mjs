@@ -25,7 +25,7 @@ export function parseArgs(argv) {
   }
   if (typeof args.name !== 'string' || args.name.length < 1 || args.name.length > 64 || hasControlCharacter(args.name)) throw new Error('--name is required (1-64 chars)');
   if (typeof args.pubkey !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(args.pubkey)) throw new Error('--pubkey must be a 32-byte ed25519 public key in base64url');
-  if (!Number.isSafeInteger(args.maxInstances) || args.maxInstances < 1 || args.maxInstances > 500) throw new Error('--max-instances must be 1-500');
+  if (!Number.isSafeInteger(args.maxInstances) || args.maxInstances < 1 || args.maxInstances > 100) throw new Error('--max-instances must be 1-100');
   return args;
 }
 

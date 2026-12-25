@@ -28,7 +28,8 @@ wrangler secret put KE_HOSTED_CRED_KEY        # 未配置时托管整体不可�
 MYSQL_URL=... node scripts/ke-agent-register.mjs --name vps-1 --pubkey <base64url> --max-instances 40
 ```
 
-公钥由 VPS 上的 `ke-agent enroll` 生成，私钥不离开 VPS。`max_instances` 以这里为准，agent 自报的容量只作参考。
+公钥由 VPS 上的 `ke-agent enroll` 生成，私钥不离开 VPS。`max_instances`（1～100）以这里为准，之后在托管管理页修改；agent 自报的容量只作参考。
+上限不能更高：租约接口单次最多接受 128 个角色，超过会让整台 VPS 的上报全部失败。
 
 ## 网页：KE 监控台（`/accounts`）
 
@@ -56,14 +57,40 @@ agent（请求签名，直连 `origin.ltsd.ro`）：头 `x-ke-agent` / `x-ke-ts`
 
 | 路径 | 说明 |
 | --- | --- |
-| `POST /api/v1/ke/agent/lease` | 租约与对账（每 60 秒）；返回属于该 agent 的实例与期望状态（含 `config_sync_seq`，agent 发现它变大就让子进程重新拉取配置）；被围栏时 `fenced:true` |
+| `POST /api/v1/ke/agent/lease` | 租约与对账（每 60 秒）；`capacity` 可带 `load_avg`、`cpu_cores`，各角色可带 `reason`；返回属于该 agent 的实例与期望状态（含 `config_sync_seq`，agent 发现它变大就让子进程重新拉取配置）；被围栏时 `fenced:true` |
 | `POST /api/v1/ke/agent/instances/:id/launch` | 预占额度并下发启动包（游戏凭据 + 托管 token） |
 | `POST /api/v1/ke/agent/instances/:id/token` | 刷新托管 token |
-| `POST /api/v1/ke/agent/instances/:id/report` | 上报阶段：`starting/running/backoff/stopping/stopped/error` |
+| `POST /api/v1/ke/agent/instances/:id/report` | 上报阶段：`starting/running/backoff/stopping/stopped/error`；`backoff`/`error` 可带 `reason` |
 | `POST /api/v1/ke/agent/modules/keys` | agent 级模块密钥（以 `agent_id` 为盐封装，只含 core/network） |
 
 新增错误码：`KE_HOSTING_ENTITLEMENT_REQUIRED`、`KE_EPOCH_STALE`、`KE_CHARACTER_IN_USE`、`KE_CHARACTER_MISMATCH`、`KE_AGENT_FENCED`、
-`KE_HOSTED_CAP_REACHED`、`KE_HOSTED_CHARACTER_BUSY`、`KE_HOSTED_EXISTS`、`KE_HOSTED_LIMIT`、`KE_HOSTED_NOT_STOPPED`、`KE_HOSTED_CHARACTER_UNAVAILABLE`、`KE_HOSTED_STOPPING`。
+`KE_HOSTED_CAP_REACHED`、`KE_HOSTED_CHARACTER_BUSY`、`KE_HOSTED_EXISTS`、`KE_HOSTED_LIMIT`、`KE_HOSTED_NOT_STOPPED`、`KE_HOSTED_CHARACTER_UNAVAILABLE`、`KE_HOSTED_STOPPING`、`KE_HOSTED_DISABLED`、`KE_HOSTED_CONFLICT`。
+
+## 托管管理页（`/account/admin/hosting`，迁移 034）
+
+管理员（`permission_level >= 100`）查看各 VPS 的名额、平均负载、上报时间，以及每个托管角色的状态与失败原因，并执行下列操作。
+页面可见时每 30 秒刷新。接口都在 `/api/v1/admin/ke/hosting` 下，沿用后台门禁：先登录，再确认管理员（否则 404），写操作校验 CSRF。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /` | VPS 与角色列表；最多 1000 个角色，优先保留未停止的，超出时 `truncated=true` |
+| `GET /instances/:id` | 详情：状态快照、最近 5 条死亡、用户权益、打码后的游戏账号 |
+| `POST /instances/:id/start` · `/stop` · `/sync-config` | 以角色所有者的身份执行，绕不过权益与额度；停止时 `stop_reason='admin'`，用户可以自己再启动 |
+| `POST /instances/:id/disable` `{reason}` · `/enable` | 停用/解除停用这个角色 |
+| `POST /instances/:id/move` `{agent_id}` | 换服务器 |
+| `POST /instances/:id/reveal-account` | 返回完整游戏账号，每次都记审计 |
+| `PATCH /agents/:id` `{accepting?, max_instances?}` | 暂停/恢复接新、改上限 |
+| `POST /agents/:id/drain` | 清空：暂停接新，并把上面运行中的角色都标记为换服务器 |
+
+- **停用**：记在 `ke_hosted_blocks`，按 `(nid, aid, cid)` 生效，换绑到其他账号也绕不过。停用期间不能登记、启动、删除，用户能看到原因。
+  停掉运行中的记录是第二步；中断时，租约对账、launch 与 Cron 的资格检查会补停。
+- **换服务器与清空**：只设 `migrating_since`（指定目标时加 `move_target`），等原 VPS 回执 `stopped` 后才分配新的，保证不双开。
+  原 VPS 失联时不能换也不能清空，只能等它恢复或由故障转移处理。没有空位就排队，最后才考虑原来那台。
+- **同角色跨账号**：启动与 launch 都检查其他账号名下是否还有未释放的同一角色，有则返回 `KE_HOSTED_CHARACTER_BUSY` / `KE_CHARACTER_IN_USE`。
+- **失败原因**：agent 在 `report` 与 `lease` 的 `reason` 里上报，存 `last_error*`，只在等待重连与需要处理时显示；旧版 agent 不带，显示“暂无原因”。
+- **平均负载**：`lease` 的 `capacity.load_avg`（1/5/15 分钟）与 `capacity.cpu_cores`；旧版 agent 不带，显示“暂无”。
+- **审计**：`ke_hosted_start|stop|sync_config|disable|enable|move|reveal_account`、`ke_agent_update|drain`，与业务变更同一事务。不记录游戏账号。
+- **加锁顺序**：写审计的事务第一步用 `lockUsers` 按 ID 从小到大锁好操作者与所有者，再碰托管表和 VPS 行；顺序反了会死锁（`tests/integration/ke-hosting-admin-mysql.test.ts` 有并发用例）。
 
 ## 即时推送（可选，默认关闭）
 
