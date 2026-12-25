@@ -807,3 +807,67 @@ describe('换服务器（等旧进程退出后再分配）', () => {
     expect(repo.hosted.get(id)).toMatchObject({ desired: 'running', assignedAgent: AGENT_B, migratingSince: null });
   });
 });
+
+describe('失败原因与平均负载', () => {
+  async function started() {
+    const ctx = setup();
+    const { id } = await create(ctx.service);
+    await ctx.service.start(String(USER), id);
+    const agent = ctx.repo.agents.get(AGENT_A)!;
+    const report = (phase: 'running' | 'backoff' | 'error', reason?: string) =>
+      ctx.service.report(agent, id, { epoch: 1, phase, retryAt: null, ...(reason === undefined ? {} : { reason }) });
+    const lease = (reason?: string) => ctx.service.lease(agent, {
+      ...leaseInput(), instances: [{ id, epoch: 1, phase: 'backoff', retryAt: null, ...(reason === undefined ? {} : { reason }) }],
+    });
+    const error = () => {
+      const { lastError, lastErrorAt, lastErrorAgent } = ctx.repo.hosted.get(id)!;
+      return { lastError, lastErrorAt, lastErrorAgent };
+    };
+    return { ...ctx, id, agent, report, lease, error };
+  }
+
+  it('backoff 上报记下原因、时间与服务器；同一原因的租约不改时间，换了原因才更新', async () => {
+    const { report, lease, error, advance, now } = await started();
+    await report('backoff', 'busy');
+    const first = { lastError: 'busy', lastErrorAt: now(), lastErrorAgent: AGENT_A };
+    expect(error()).toEqual(first);
+    advance(60_000);
+    await lease('busy');
+    expect(error()).toEqual(first);
+    await lease();
+    expect(error()).toEqual(first);
+    await lease('ltsd_unreachable');
+    expect(error()).toEqual({ lastError: 'ltsd_unreachable', lastErrorAt: now(), lastErrorAgent: AGENT_A });
+  });
+
+  it('旧版 agent 不带原因：清成未知，不留下过期原因；恢复运行后清空', async () => {
+    const { report, error, advance, now } = await started();
+    await report('backoff', 'busy');
+    advance(1000);
+    await report('backoff');
+    expect(error()).toEqual({ lastError: null, lastErrorAt: now(), lastErrorAgent: AGENT_A });
+    await report('backoff', 'net_error');
+    await report('running');
+    expect(error()).toEqual({ lastError: null, lastErrorAt: null, lastErrorAgent: null });
+  });
+
+  it('error 上报：停止并保留原因；用户重新启动后清空', async () => {
+    const { service, repo, id, report, error } = await started();
+    await report('error', 'credential_error');
+    expect(repo.hosted.get(id)).toMatchObject({ desired: 'stopped', assignedAgent: null, stopReason: 'error', lastError: 'credential_error', lastErrorAgent: AGENT_A });
+    await service.start(String(USER), id);
+    expect(error().lastError).toBeNull();
+  });
+
+  it('租约带来的平均负载入库；下一次没有带就清空，不显示过期数值', async () => {
+    const { service, agent, repo } = await started();
+    const stored = () => {
+      const { load1, load5, load15, cpuCores } = repo.agents.get(AGENT_A)!;
+      return [load1, load5, load15, cpuCores];
+    };
+    await service.lease(agent, { ...leaseInput(), loadAvg: [1.02, 0.91, 0.88], cpuCores: 2 });
+    expect(stored()).toEqual([1.02, 0.91, 0.88, 2]);
+    await service.lease(agent, leaseInput());
+    expect(stored()).toEqual([null, null, null, null]);
+  });
+});

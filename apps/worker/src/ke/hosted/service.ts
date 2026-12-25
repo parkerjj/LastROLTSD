@@ -46,9 +46,12 @@ export interface LeaseInput {
   version: string | null;
   packageId: string | null;
   memAvailableMb: number | null;
+  /** 1、5、15 分钟平均负载；旧版 agent 不上报。 */
+  loadAvg?: [number, number, number] | null;
+  cpuCores?: number | null;
   /** agent 重启后声明“本机没有遗留实例”，允许从 down 恢复为 online。 */
   cleanSlate: boolean;
-  instances: { id: string; epoch: number; phase: string; retryAt: number | null }[];
+  instances: { id: string; epoch: number; phase: string; retryAt: number | null; reason?: string | null }[];
 }
 
 export interface LeaseResponse {
@@ -80,6 +83,8 @@ export interface ReportInput {
   epoch: number;
   phase: 'starting' | 'running' | 'backoff' | 'stopping' | 'stopped' | 'error';
   retryAt: number | null;
+  /** 失败原因（ExitKind），仅 backoff / error 携带；旧版 agent 不上报。 */
+  reason?: string | null;
 }
 
 export interface HostedItemView {
@@ -434,12 +439,20 @@ export function createHostedService(
           memAvailableMb: input.memAvailableMb,
           version: input.version,
           packageId: input.packageId,
+          load1: input.loadAvg?.[0] ?? null,
+          load5: input.loadAvg?.[1] ?? null,
+          load15: input.loadAvg?.[2] ?? null,
+          cpuCores: input.cpuCores ?? null,
         }, timestamp);
         for (const reported of input.instances) {
           const row = await tx.findHosted(reported.id);
           if (row !== null && row.assignedAgent === agent.agentId && row.epoch === reported.epoch
             && ['starting', 'running', 'backoff', 'stopping'].includes(reported.phase)) {
             await tx.applyReport(reported.id, reported.epoch, reported.phase, reported.retryAt, timestamp);
+            // launch 阶段的失败只体现在租约里；原因没变就保留最初的时间。
+            if (reported.phase === 'backoff' && reported.reason != null && reported.reason !== row.lastError) {
+              await tx.recordError(reported.id, reported.reason, agent.agentId, timestamp);
+            }
           }
         }
         await tx.recomputeReserved(agent.agentId, timestamp);
@@ -593,9 +606,12 @@ export function createHostedService(
         } else if (input.phase === 'error') {
           await tx.markStopped(instanceId, 'error', timestamp);
           await tx.release(instanceId, false, 'error', timestamp);
+          await tx.recordError(instanceId, input.reason ?? null, agent.agentId, timestamp);
           await tx.recomputeReserved(agent.agentId, timestamp);
         } else {
           await tx.applyReport(instanceId, input.epoch, input.phase, input.retryAt, timestamp);
+          if (input.phase === 'backoff') await tx.recordError(instanceId, input.reason ?? null, agent.agentId, timestamp);
+          else if (input.phase === 'running') await tx.clearError(instanceId);
         }
         return { notify };
       });

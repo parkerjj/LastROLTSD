@@ -75,6 +75,22 @@ export function parseCreateInput(body: Record<string, unknown>): CreateHostedInp
   };
 }
 
+// 失败原因与平均负载只用于展示：格式不对就当作没有，不能让整台 VPS 的租约因此失败。
+function reasonField(value: unknown): string | null {
+  return typeof value === 'string' && /^[a-z_]{1,32}$/u.test(value) ? value : null;
+}
+
+function loadField(value: unknown): [number, number, number] | null {
+  if (!Array.isArray(value) || value.length !== 3) return null;
+  // 上限来自列宽 DECIMAL(6,2)。
+  if (!value.every((item) => typeof item === 'number' && Number.isFinite(item) && item >= 0 && item < 9999.995)) return null;
+  return value as [number, number, number];
+}
+
+function coresField(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 1024 ? value : null;
+}
+
 export function parseLeaseInput(body: Record<string, unknown>): LeaseInput {
   const instances: LeaseInput['instances'] = [];
   if (body.instances !== undefined) {
@@ -87,6 +103,7 @@ export function parseLeaseInput(body: Record<string, unknown>): LeaseInput {
         epoch: intField(entry.epoch, 0, Number.MAX_SAFE_INTEGER),
         phase: textField(entry.phase, 16),
         retryAt: entry.retry_at === undefined || entry.retry_at === null ? null : intField(entry.retry_at, 0, Number.MAX_SAFE_INTEGER),
+        reason: reasonField(entry.reason),
       });
     }
   }
@@ -95,6 +112,8 @@ export function parseLeaseInput(body: Record<string, unknown>): LeaseInput {
     version: typeof body.agent_version === 'string' && body.agent_version.length <= 32 ? body.agent_version : null,
     packageId: typeof body.package_id === 'string' && body.package_id.length <= 80 ? body.package_id : null,
     memAvailableMb: capacity.mem_available_mb === undefined ? null : intField(capacity.mem_available_mb, 0, 10_000_000),
+    loadAvg: loadField(capacity.load_avg),
+    cpuCores: coresField(capacity.cpu_cores),
     cleanSlate: body.clean_slate === true,
     instances,
   };
@@ -109,6 +128,7 @@ export function parseReportInput(body: Record<string, unknown>): ReportInput {
     epoch: intField(body.epoch, 0, Number.MAX_SAFE_INTEGER),
     phase,
     retryAt: body.retry_at === undefined || body.retry_at === null ? null : intField(body.retry_at, 0, Number.MAX_SAFE_INTEGER),
+    reason: reasonField(body.reason),
   };
 }
 

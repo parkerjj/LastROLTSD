@@ -120,9 +120,24 @@ describe('请求体解析', () => {
   });
 
   it('上报：phase 必须在白名单内', () => {
-    expect(parseReportInput({ epoch: 1, phase: 'backoff', retry_at: 1700000000000 })).toEqual({ epoch: 1, phase: 'backoff', retryAt: 1700000000000 });
+    expect(parseReportInput({ epoch: 1, phase: 'backoff', retry_at: 1700000000000 })).toEqual({ epoch: 1, phase: 'backoff', retryAt: 1700000000000, reason: null });
     expect(parseReportInput({ epoch: 1, phase: 'stopped' }).retryAt).toBeNull();
     expect(() => parseReportInput({ epoch: 1, phase: 'hacked' })).toThrow(KeFailure);
     expect(() => parseReportInput({ phase: 'running' })).toThrow(KeFailure);
+  });
+
+  it('失败原因与平均负载：格式不对时当作没有，绝不因此拒绝整台 VPS 的租约', () => {
+    const lease = (capacity: unknown, reason?: unknown) =>
+      parseLeaseInput({ capacity, instances: [{ id: INSTANCE, epoch: 1, phase: 'backoff', reason }] });
+    expect(lease({ load_avg: [1.02, 0.91, 0.88], cpu_cores: 2 }, 'busy'))
+      .toMatchObject({ loadAvg: [1.02, 0.91, 0.88], cpuCores: 2, instances: [{ reason: 'busy' }] });
+    expect(lease({})).toMatchObject({ loadAvg: null, cpuCores: null, instances: [{ reason: null }] });
+    for (const load_avg of [[1, 2], [1, 2, 3, 4], [1, 2, -1], [1, 2, 'x'], [1, 2, 10_000], [1, 2, Number.NaN], 'high', null]) expect(lease({ load_avg }).loadAvg).toBeNull();
+    for (const cpu_cores of [0, -1, 1.5, 1025, '2', null]) expect(lease({ cpu_cores }).cpuCores).toBeNull();
+    for (const reason of ['<b>', 'Busy', 'x'.repeat(33), '', 7, null]) {
+      expect(parseReportInput({ epoch: 1, phase: 'error', reason }).reason).toBeNull();
+      expect(lease({}, reason).instances[0]!.reason).toBeNull();
+    }
+    expect(parseReportInput({ epoch: 1, phase: 'error', reason: 'credential_error' }).reason).toBe('credential_error');
   });
 });
