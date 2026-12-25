@@ -15,6 +15,7 @@ const USER = 10000;
 const OTHER_USER = 20000;
 const AGENT_A = 'agt_0000000000000000000000a1';
 const AGENT_B = 'agt_0000000000000000000000b2';
+const AGENT_C = 'agt_0000000000000000000000c3';
 const encoder = new TextEncoder();
 const KEY = new Uint8Array(32).fill(5);
 
@@ -739,5 +740,70 @@ describe('管理员停用与跨账号防双开', () => {
     repo.hosted.get(old)!.assignedAgent = AGENT_B;
     await expect(service.launch(repo.agents.get(AGENT_A)!, next, 1)).rejects.toMatchObject({ code: 'KE_CHARACTER_IN_USE' });
     expect(repo.tokens).toHaveLength(0);
+  });
+});
+
+describe('换服务器（等旧进程退出后再分配）', () => {
+  const stopped = { epoch: 1, phase: 'stopped' as const, retryAt: null };
+  const FULL = { reserved: 5, maxInstances: 5 };
+
+  async function migrating(options: { b?: Partial<AgentRow>; c?: Partial<AgentRow> } = {}) {
+    const ctx = setup({ agents: [AGENT_A] });
+    const { id } = await create(ctx.service);
+    await ctx.service.start(String(USER), id);
+    ctx.repo.agents.set(AGENT_B, agentRow(AGENT_B, options.b));
+    ctx.repo.agents.set(AGENT_C, agentRow(AGENT_C, options.c));
+    const marked = await ctx.repo.transaction((tx) => tx.markMigrating(id, AGENT_A, AGENT_B, ctx.now()));
+    return { ...ctx, id, marked, agentA: ctx.repo.agents.get(AGENT_A)! };
+  }
+
+  it('旧服务器确认退出前不改派，也不能在旧服务器再次启动；确认后落到指定目标', async () => {
+    const { service, repo, id, marked, agentA } = await migrating();
+    expect(marked).toBe(true);
+    const lease = await service.lease(agentA, leaseInput([{ id, epoch: 1, phase: 'running', retryAt: null }]));
+    expect(lease.instances).toMatchObject([{ id, desired: 'stopped' }]);
+    expect(repo.hosted.get(id)).toMatchObject({ desired: 'running', assignedAgent: AGENT_A });
+    await expect(service.launch(agentA, id, 1)).rejects.toMatchObject({ code: 'KE_INSTANCE_NOT_ACTIVE' });
+    await expect(service.syncConfig(String(USER), id)).rejects.toMatchObject({ code: 'KE_HOSTED_NOT_RUNNING' });
+    // 库里的 phase 已被租约写成 running，用户看到的仍是迁移中。
+    expect((await service.list(String(USER)))[0]!.phase).toBe('migrating');
+    expect(await service.report(agentA, id, stopped)).toEqual({ notify: [AGENT_B] });
+    expect(repo.hosted.get(id)).toMatchObject({ assignedAgent: AGENT_B, epoch: 2, migratingSince: null, moveTarget: null });
+  });
+
+  it.each([
+    ['目标已满时去其他服务器，不回原服务器', { b: FULL }, AGENT_C],
+    ['其他都满时才回到原服务器', { b: FULL, c: FULL }, AGENT_A],
+  ])('%s', async (_name, options, expected) => {
+    const { service, repo, id, agentA } = await migrating(options);
+    await service.report(agentA, id, stopped);
+    expect(repo.hosted.get(id)!.assignedAgent).toBe(expected);
+  });
+
+  it('都没有空位时排队，之后仍优先去原定目标', async () => {
+    const { service, repo, id, agentA } = await migrating({ b: FULL, c: FULL });
+    agentA.accepting = false;
+    await service.report(agentA, id, stopped);
+    expect(repo.hosted.get(id)).toMatchObject({ desired: 'running', assignedAgent: null, phase: 'queued', moveTarget: AGENT_B });
+    repo.agents.get(AGENT_B)!.reserved = 4;
+    repo.agents.get(AGENT_C)!.reserved = 0;
+    await service.tick();
+    expect(repo.hosted.get(id)!.assignedAgent).toBe(AGENT_B);
+  });
+
+  it('迁移中点停止：最终是已停止，不会换到新服务器', async () => {
+    const { service, repo, id, agentA } = await migrating();
+    await service.stop(String(USER), id);
+    await service.report(agentA, id, stopped);
+    expect(repo.hosted.get(id)).toMatchObject({ desired: 'stopped', assignedAgent: null, phase: 'stopped', moveTarget: null });
+  });
+
+  it('旧服务器在迁移途中失联：由故障转移释放，不会卡住', async () => {
+    const { service, repo, id, advance, now } = await migrating();
+    advance(AGENT_LEASE_MS + AGENT_FAILOVER_MARGIN_MS + 1);
+    repo.agents.get(AGENT_B)!.lastSeen = now();
+    repo.agents.get(AGENT_C)!.lastSeen = now();
+    await service.tick();
+    expect(repo.hosted.get(id)).toMatchObject({ desired: 'running', assignedAgent: AGENT_B, migratingSince: null });
   });
 });

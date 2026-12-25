@@ -16,6 +16,7 @@ import {
   decideFailover,
   hostedCap,
   hostingEligible,
+  orderForMove,
   planConvergence,
   rankAgents,
 } from './policy';
@@ -160,9 +161,9 @@ export function createHostedService(
   now: () => number = () => Date.now(),
   log: (event: string, detail: Record<string, unknown>) => void = () => {},
 ): HostedService {
-  async function schedule(tx: HostedTx, row: HostedRow, timestamp: number): Promise<string | null> {
+  async function schedule(tx: HostedTx, row: HostedRow, timestamp: number, avoid: string | null = null): Promise<string | null> {
     const agents = await tx.listAgents();
-    for (const candidate of rankAgents(agents.map(toSchedulable), timestamp, AGENT_LEASE_MS)) {
+    for (const candidate of orderForMove(rankAgents(agents.map(toSchedulable), timestamp, AGENT_LEASE_MS), row.moveTarget, avoid)) {
       if (!await tx.reserveAgentSlot(candidate.agentId)) continue;
       if (await tx.assign(row.instanceId, candidate.agentId, timestamp)) return candidate.agentId;
       await tx.recomputeReserved(candidate.agentId, timestamp);
@@ -272,7 +273,8 @@ export function createHostedService(
         }
         return {
           id: item.instanceId, char_name: item.charName, nid: item.nid, aid: item.aid, cid: item.cid,
-          desired: item.desired, phase: item.phase, stop_reason: item.stopReason, retry_at: item.retryAt,
+          // 库里的 phase 会被 agent 的租约覆盖，换服务器只认 migratingSince。
+          desired: item.desired, phase: item.desired === 'running' && item.migratingSince !== null ? 'migrating' : item.phase, stop_reason: item.stopReason, retry_at: item.retryAt,
           agent: item.agentName, status, status_at: item.statusAt,
         };
       });
@@ -387,7 +389,7 @@ export function createHostedService(
         const row = await tx.findHosted(instanceId);
         if (row === null || row.userId !== owner) throw notFound();
         // 没有进程在运行（已停止、排队中、还没分配）：新进程启动时本来就会拉取最新配置，不需要也无法同步。
-        if (row.desired !== 'running' || row.assignedAgent === null || !await tx.requestConfigSync(instanceId, timestamp)) {
+        if (row.desired !== 'running' || row.assignedAgent === null || row.migratingSince !== null || !await tx.requestConfigSync(instanceId, timestamp)) {
           throw new KeFailure('KE_HOSTED_NOT_RUNNING', 409, '托管实例还没有运行，启动后会自动使用最新配置');
         }
         return { notify: [row.assignedAgent] };
@@ -456,7 +458,8 @@ export function createHostedService(
         lease_ms: AGENT_LEASE_MS,
         max_instances: first.maxInstances,
         instances: rows.map((row) => ({
-          id: row.instanceId, epoch: row.epoch, desired: row.desired, phase: row.phase, char_name: null, config_sync_seq: row.configSyncSeq,
+          // 换服务器：让旧服务器停下并回执，库里的 desired 保持 running，回执到了再分配。
+          id: row.instanceId, epoch: row.epoch, desired: row.migratingSince === null ? row.desired : 'stopped' as const, phase: row.phase, char_name: null, config_sync_seq: row.configSyncSeq,
         })),
       };
     },
@@ -473,7 +476,8 @@ export function createHostedService(
         if (row === null || row.assignedAgent !== agent.agentId) throw notFound();
         // 幂等只豁免“预占名额”这一步：以下校验每次重放都重新做（6A 的 I9）。
         if (row.epoch !== epoch) throw new KeFailure('KE_EPOCH_STALE', 409, '托管实例已被改派');
-        if (row.desired !== 'running') throw new KeFailure('KE_INSTANCE_NOT_ACTIVE', 409, '托管实例未处于运行状态');
+        // 迁移中也不发：等待重连的角色不能在旧服务器上再次启动。
+        if (row.desired !== 'running' || row.migratingSince !== null) throw new KeFailure('KE_INSTANCE_NOT_ACTIVE', 409, '托管实例未处于运行状态');
         if (await tx.findBlock(row) !== null) {
           await tx.markStopped(instanceId, 'disabled', timestamp);
           return { denied: disabled() };
@@ -583,7 +587,7 @@ export function createHostedService(
           await tx.release(instanceId, requeue, null, timestamp);
           await tx.recomputeReserved(agent.agentId, timestamp);
           if (requeue) {
-            const assigned = await schedule(tx, { ...row, assignedAgent: null }, timestamp);
+            const assigned = await schedule(tx, { ...row, assignedAgent: null }, timestamp, row.migratingSince === null ? null : agent.agentId);
             if (assigned !== null) notify.push(assigned);
           }
         } else if (input.phase === 'error') {

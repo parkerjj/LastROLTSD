@@ -115,6 +115,12 @@ export function rankAgents(agents: readonly SchedulableAgent[], now: number, lea
       || (a.agentId < b.agentId ? -1 : 1));
 }
 
+/** 换服务器时的候选顺序：指定目标在候选中则排第一；原服务器排最后，其他都没有空位才回去。 */
+export function orderForMove(ranked: readonly SchedulableAgent[], prefer: string | null, avoid: string | null): SchedulableAgent[] {
+  const weight = (agent: SchedulableAgent): number => (agent.agentId === prefer ? 0 : agent.agentId === avoid ? 2 : 1);
+  return [...ranked].sort((a, b) => weight(a) - weight(b));
+}
+
 export const AGENT_LEASE_MS = 30 * 60 * 1000;
 /** 判故障前的余量：吸收请求往返与优雅停止耗时（agent 先自我围栏，LTSD 后改派）。 */
 export const AGENT_FAILOVER_MARGIN_MS = 3 * 60 * 1000;

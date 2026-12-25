@@ -7,6 +7,7 @@ import {
   decideFailover,
   hostedCap,
   hostingEligible,
+  orderForMove,
   planConvergence,
   rankAgents,
   type HostingEntitlement,
@@ -136,6 +137,13 @@ describe('调度（6.1）', () => {
       agent({ agentId: 'agt_3', memAvailableMb: 900 }),
     ], now, AGENT_LEASE_MS);
     expect(ranked.map((item) => item.agentId)).toEqual(['agt_1', 'agt_3', 'agt_2']);
+  });
+  it('换服务器：指定目标排第一，原服务器排最后，其余顺序不变', () => {
+    const ranked = ['agt_1', 'agt_2', 'agt_3', 'agt_4'].map((agentId) => agent({ agentId }));
+    const order = (prefer: string | null, avoid: string | null) => orderForMove(ranked, prefer, avoid).map((item) => item.agentId);
+    expect(order('agt_3', 'agt_1')).toEqual(['agt_3', 'agt_2', 'agt_4', 'agt_1']);
+    expect(order(null, 'agt_2')).toEqual(['agt_1', 'agt_3', 'agt_4', 'agt_2']);
+    expect(order('agt_9', 'agt_8')).toEqual(['agt_1', 'agt_2', 'agt_3', 'agt_4']);
   });
 });
 
