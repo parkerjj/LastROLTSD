@@ -19,7 +19,7 @@ const ELIGIBLE: HostedEligibility = { eligible: true, slots: 3, has_hosting: tru
 function item(overrides: Partial<HostedItem> = {}): HostedItem {
   return {
     id: "i-1", char_name: "暴力男团", nid: 5, aid: 1000001, cid: 2000002, desired: "running", phase: "running",
-    stop_reason: null, retry_at: null, agent: "vps-1", status_at: NOW - 3 * 60_000,
+    stop_reason: null, disabled_reason: null, retry_at: null, agent: "vps-1", status_at: NOW - 3 * 60_000,
     status: {
       v: 1, ai: "auto", world_ready: true,
       character: { name: "暴力男团", base_level: 99, job_level: 70, job_id: 4016 },
@@ -70,6 +70,33 @@ function setup(options: {
 function click(dom: JSDOM, selector: string): void {
   dom.window.document.querySelector<HTMLElement>(selector)!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
 }
+
+describe("KE 监控台：管理员操作的显示", () => {
+  const cardOf = async (overrides: Partial<HostedItem>) => {
+    const { root, restore } = setup({ items: [item(overrides)] });
+    await flush();
+    const card = root.querySelector<HTMLElement>("[data-kc-card]")!;
+    restore();
+    return card;
+  };
+
+  it("管理员停止：说明原因，用户仍可重新启动", async () => {
+    const card = await cardOf({ desired: "stopped", phase: "stopped", stop_reason: "admin", status: null, status_at: null });
+    expect(card.textContent).toContain("管理员停止了托管，你可以重新启动。");
+    expect(card.querySelector("[data-kc-start]")).not.toBeNull();
+  });
+
+  it.each(["stopped", "stopping"])("管理员停用（%s）：显示原因，不能启动也不能删除，原因里的 HTML 不执行", async (phase) => {
+    const card = await cardOf({ desired: "stopped", phase, stop_reason: "disabled", disabled_reason: "扰乱市场<img src=x>" });
+    expect(card.textContent).toContain("管理员已停用这个角色：扰乱市场<img src=x>");
+    expect(card.querySelector("img, [data-kc-start], [data-kc-delete]")).toBeNull();
+  });
+
+  it.each([null, item().status])("换服务器期间说明会自动继续", async (status) => {
+    const card = await cardOf({ phase: "migrating", status });
+    expect(card.textContent).toContain("正在换到另一台服务器，完成后会自动继续挂机。");
+  });
+});
 
 describe("KE 监控台：离线挂机面板", () => {
   it("未登录时只提示登录，不请求托管接口", async () => {

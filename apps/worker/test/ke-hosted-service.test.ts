@@ -697,6 +697,14 @@ describe('管理员停用与跨账号防双开', () => {
     expect(repo.hosted.get(id)!.desired).toBe('stopped');
   });
 
+  it('用户的托管列表带上停用原因；没有停用时为 null', async () => {
+    const { service, repo } = setup();
+    await create(service);
+    expect((await service.list(String(USER)))[0]!.disabled_reason).toBeNull();
+    repo.blocks.set(CHAR_KEY, { reason: '扰乱市场', blockedBy: 1, createdAt: 1 });
+    expect((await service.list(String(USER)))[0]!.disabled_reason).toBe('扰乱市场');
+  });
+
   it('launch 时发现已停用：拒绝，并把漏停的记录停掉', async () => {
     const { service, repo } = setup();
     const { id } = await create(service);

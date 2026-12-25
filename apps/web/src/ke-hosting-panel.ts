@@ -15,6 +15,7 @@ export interface HostedItem {
   desired: string;
   phase: string;
   stop_reason: string | null;
+  disabled_reason: string | null;
   retry_at: number | null;
   agent: string | null;
   status: unknown;
@@ -142,6 +143,8 @@ const PHASES: Record<string, PhaseMeta> = {
 
 const STOP_REASONS: Record<string, string> = {
   user: "你手动停止了托管。",
+  admin: "管理员停止了托管，你可以重新启动。",
+  disabled: "管理员曾停用这个角色，现已解除，你可以重新启动。",
   "no-hosting-entitlement": "离线挂机已到期或不可用，实例已自动停止。续费后需要手动重新启动。",
   "over-hosting-cap": "托管数量超过了实例额度，最新启动的实例已被自动停止。",
   error: "托管遇到无法自动恢复的问题（常见原因是游戏账号或密码不正确），请检查后重新启动。",
@@ -366,7 +369,6 @@ export function mountHostingPanel(
         queued: "正在等待托管服务器分配名额。",
         assigned: "已分配服务器，正在启动进程。",
         starting: "正在登录游戏，通常一两分钟内完成。",
-        migrating: "原服务器失联，正在迁移到另一台。",
         running: "已在运行，状态会随下一次心跳（约 5 分钟）显示在这里。",
         backoff: "游戏连接中断，正在按退避规则等待重连。",
       };
@@ -410,10 +412,15 @@ export function mountHostingPanel(
     const server = SERVER_LABELS[item.nid] ?? { label: `服务器 ${item.nid}`, code: "" };
     const busy = busyIds.has(item.id);
     const running = item.desired === "running";
-    const removable = !running && item.phase === "stopped";
+    const disabled = item.disabled_reason !== null;
+    const removable = !running && item.phase === "stopped" && !disabled;
     const armed = armedDelete === item.id;
     let hint = "";
-    if (item.phase === "backoff" && item.retry_at !== null) {
+    if (disabled) {
+      hint = `<p class="kc-hint kc-hint--bad"><i class="ph ph-prohibit" aria-hidden="true"></i><span>管理员已停用这个角色：${escapeHtml(item.disabled_reason ?? "")}</span></p>`;
+    } else if (item.phase === "migrating") {
+      hint = '<p class="kc-hint"><i class="ph ph-info" aria-hidden="true"></i>正在换到另一台服务器，完成后会自动继续挂机。</p>';
+    } else if (item.phase === "backoff" && item.retry_at !== null) {
       hint = `<p class="kc-hint kc-hint--warn"><i class="ph ph-clock-countdown" aria-hidden="true"></i>${escapeHtml(formatUntil(item.retry_at, nowMs))}自动重试。被其他设备顶下线时会等得更久（30 分钟起），避免互相抢号。</p>`;
     } else if (item.phase === "stopped" && item.stop_reason) {
       const renewLink = item.stop_reason === "no-hosting-entitlement" && unentitled() ? ` <a href="${BUY_URL}">去续费 →</a>` : "";
@@ -435,7 +442,7 @@ export function mountHostingPanel(
       : "";
     const toggle = running
       ? `${sync}<button type="button" class="acc-btn kc-btn-stop" data-kc-stop="${escapeHtml(item.id)}" ${busy ? "disabled" : ""} aria-label="停止托管 ${escapeHtml(item.char_name)}" title="停止"><i class="ph ph-stop-circle" aria-hidden="true"></i><span>停止</span></button>`
-      : `<button type="button" class="acc-btn kc-btn-start" data-kc-start="${escapeHtml(item.id)}" ${busy ? "disabled" : ""} aria-label="启动托管 ${escapeHtml(item.char_name)}" title="启动"><i class="ph ph-play-circle" aria-hidden="true"></i><span>启动</span></button>`;
+      : disabled ? "" : `<button type="button" class="acc-btn kc-btn-start" data-kc-start="${escapeHtml(item.id)}" ${busy ? "disabled" : ""} aria-label="启动托管 ${escapeHtml(item.char_name)}" title="启动"><i class="ph ph-play-circle" aria-hidden="true"></i><span>启动</span></button>`;
     const deaths = deathCounts.get(item.id) ?? 0;
     const deathButton = deaths > 0
       ? `<button type="button" class="acc-btn acc-btn--wide kc-btn-deaths" data-kc-deaths="${escapeHtml(item.id)}" aria-label="查看 ${escapeHtml(item.char_name)} 的死亡记录" title="死亡记录"><i class="ph ph-skull" aria-hidden="true"></i><span>死亡记录</span><b class="kc-badge">${deaths}</b></button>`

@@ -31,8 +31,8 @@ const DETAIL = {
   entitlements: [entitlement({}), entitlement({ id: 6, resource: "module:core", quantity: 1, source: "signup", note: null, expires_at: NOW + 3000 * DAY_MS }), entitlement({ id: 7, quantity: -1, revoked_at: NOW - 1000 })],
 };
 
-function mount(options: { user: object | null; get?: (path: string) => Response | undefined; write?: (call: Call) => unknown; prompt?: string | null; confirm?: boolean }) {
-  const dom = new JSDOM('<main id="app"></main>', { url: "http://localhost/account/admin" });
+function mount(options: { user: object | null; search?: string; get?: (path: string) => Response | undefined; write?: (call: Call) => unknown; prompt?: string | null; confirm?: boolean }) {
+  const dom = new JSDOM('<main id="app"></main>', { url: `http://localhost/account/admin${options.search ?? ""}` });
   Object.defineProperty(dom.window, "confirm", { configurable: true, value: () => options.confirm ?? true });
   Object.defineProperty(dom.window, "prompt", { configurable: true, value: () => options.prompt ?? null });
   vi.stubGlobal("document", dom.window.document);
@@ -115,6 +115,23 @@ describe("admin page", () => {
     expect(rows[1]!.textContent).toContain("模块");
     expect(rows[2]!.textContent).toContain("-1");
     expect(rows[2]!.textContent).toContain("已撤销");
+  });
+
+  it("管理员看到「托管管理」入口；?user= 直接打开该账号，格式不对则忽略", async () => {
+    const linked = mount({ user: profile(100), get: routes, search: "?user=2" });
+    await wait();
+    expect(linked.root.querySelector('#adm-main a[href="/account/admin/hosting"]')!.textContent).toBe("托管管理");
+    expect(linked.gets).toContain("/api/v1/admin/users/2");
+    expect(linked.root.querySelector<HTMLElement>("#adm-detail")!.hidden).toBe(false);
+
+    for (const search of ["", "?user=abc", "?user=0", "?user=-1"]) {
+      const m = mount({ user: profile(100), get: routes, search });
+      await wait();
+      expect(m.gets.filter((path) => path.startsWith("/api/v1/admin/users/"))).toEqual([]);
+    }
+    const normal = mount({ user: profile(1), search: "?user=2" });
+    await wait();
+    expect(normal.gets).toEqual([]);
   });
 
   it("权益流水被截断时提示「仅显示最近记录」，未截断时不显示", async () => {

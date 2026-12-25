@@ -96,6 +96,8 @@ export interface HostedItemView {
   desired: string;
   phase: string;
   stop_reason: string | null;
+  /** 管理员停用该角色的原因；没有停用时为 null。 */
+  disabled_reason: string | null;
   retry_at: number | null;
   agent: string | null;
   status: unknown;
@@ -293,7 +295,7 @@ export function createHostedService(
         return {
           id: item.instanceId, char_name: item.charName, nid: item.nid, aid: item.aid, cid: item.cid,
           // 库里的 phase 会被 agent 的租约覆盖，换服务器只认 migratingSince。
-          desired: item.desired, phase: item.desired === 'running' && item.migratingSince !== null ? 'migrating' : item.phase, stop_reason: item.stopReason, retry_at: item.retryAt,
+          desired: item.desired, phase: item.desired === 'running' && item.migratingSince !== null ? 'migrating' : item.phase, stop_reason: item.stopReason, disabled_reason: item.disabledReason, retry_at: item.retryAt,
           agent: item.agentName, status, status_at: item.statusAt,
         };
       });

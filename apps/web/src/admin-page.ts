@@ -125,6 +125,7 @@ export function mountAdminPage(root: HTMLElement, deps: AdminPageDeps = {}): voi
     </section>
     <section id="adm-gate" class="adm-card"></section>
     <div id="adm-main" hidden>
+      <p class="adm-links"><a class="adm-btn adm-btn-ghost" href="/account/admin/hosting">托管管理</a></p>
       <section class="adm-card" aria-labelledby="adm-flags-title">
         <h2 id="adm-flags-title">App 开关</h2>
         <ul id="adm-flags-list" class="adm-list"></ul>
@@ -202,6 +203,8 @@ export function mountAdminPage(root: HTMLElement, deps: AdminPageDeps = {}): voi
     .adm-status { margin: 8px 0 0; min-height: 1.2em; color: var(--muted); font-size: .84rem; }
     .adm-status.is-error { color: var(--red-dark); font-weight: 700; }
     .adm-card { margin-top: 20px; padding: 18px 20px; background: #f7f3ea; border: 1px solid #b9ab94; border-radius: 12px; box-shadow: 0 22px 45px rgba(80,62,38,.11); }
+    .adm-links { margin: 16px 0 0; }
+    #adm-detail { scroll-margin-top: 92px; }
     .adm-card h2 { margin: 0 0 12px; color: var(--forest); font-size: 1rem; }
     .adm-card h3 { margin: 18px 0 8px; color: var(--forest); font-size: .9rem; }
     .adm-card[hidden], .adm-btn[hidden], .adm-form label[hidden], .adm-hint[hidden] { display: none; }
@@ -531,6 +534,14 @@ export function mountAdminPage(root: HTMLElement, deps: AdminPageDeps = {}): voi
     void search(searchInput.value.trim());
   });
 
+  /** 托管管理页的“查看账号与权益”会带上 ?user=<编号>。 */
+  async function openLinkedUser(): Promise<void> {
+    const id = new URLSearchParams(window.location.search).get("user") ?? "";
+    if (!/^[1-9]\d{0,15}$/u.test(id)) return;
+    await openUser(Number(id));
+    detail.scrollIntoView?.({ block: "start" });
+  }
+
   function syncAuth(): void {
     const state = store.getState();
     const authed = state.status === "pending" || state.status === "active";
@@ -540,7 +551,7 @@ export function mountAdminPage(root: HTMLElement, deps: AdminPageDeps = {}): voi
     if (admin) {
       if (loadedFor !== state.user.id) {
         loadedFor = state.user.id;
-        void search("");
+        void search("").then(openLinkedUser);
         void loadFlags();
         startDeathStats();
       }
