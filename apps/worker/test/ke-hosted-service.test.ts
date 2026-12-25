@@ -28,7 +28,8 @@ function config(): KeConfig {
 function agentRow(id: string, overrides: Partial<AgentRow> = {}): AgentRow {
   return {
     agentId: id, name: `vps-${id.slice(-2)}`, pubkey: new Uint8Array(32), status: 'online', accepting: true, reserved: 0, maxInstances: 5,
-    memAvailableMb: 1500, lastSeen: 1_700_000_000_000, rejectUntil: null, version: '1', packageId: 'pkg', ...overrides,
+    memAvailableMb: 1500, lastSeen: 1_700_000_000_000, rejectUntil: null, version: '1', packageId: 'pkg',
+    load1: null, load5: null, load15: null, cpuCores: null, ...overrides,
   };
 }
 

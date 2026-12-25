@@ -1,4 +1,5 @@
-import type { AgentRow, CredentialRow, HostedBearerRecord, HostedListItem, HostedRepository, HostedRow, HostedTx, NewHostedToken } from '../../src/ke/hosted/repository';
+import type { AdminAuditEntry } from '../../src/admin/types';
+import type { AgentRow, CredentialRow, HostedBearerRecord, HostedBlock, HostedListItem, HostedRepository, HostedRow, HostedTx, NewHostedToken } from '../../src/ke/hosted/repository';
 import { makeFakeRepository, type FakeRepository } from './ke-fake';
 
 interface Token extends NewHostedToken {
@@ -14,6 +15,9 @@ export interface FakeHostedRepository extends HostedRepository {
   tokens: Token[];
   nonces: Set<string>;
   healthEvidence: { at: number | null };
+  /** 停用记录，键为 nid:aid:cid。 */
+  blocks: Map<string, HostedBlock>;
+  audits: AdminAuditEntry[];
 }
 
 /** 托管仓库的内存假实现：与 MySQL 实现遵循同样的条件更新语义（影响行数/唯一约束）。 */
@@ -25,6 +29,8 @@ export function makeFakeHostedRepository(): FakeHostedRepository {
   const tokens: Token[] = [];
   const nonces = new Set<string>();
   const healthEvidence = { at: null as number | null };
+  const blocks = new Map<string, HostedBlock>();
+  const audits: AdminAuditEntry[] = [];
   const activeKeys = new Map<string, string>();
   let nextCredential = 1;
   let nextToken = 1;
@@ -87,7 +93,8 @@ export function makeFakeHostedRepository(): FakeHostedRepository {
       hosted.set(row.instanceId, {
         instanceId: row.instanceId, userId: row.userId, credentialId: row.credentialId, nid: row.nid, aid: row.aid, cid: row.cid,
         desired: 'stopped', phase: 'stopped', assignedAgent: null, epoch: 0, launchSeq: 0, configSyncSeq: 0, stopReason: null, retryAt: null,
-        launchCommands: ['ai auto'], lastReportAt: null, migratingSince: null, createdAt: now,
+        launchCommands: ['ai auto'], lastReportAt: null, migratingSince: null, moveTarget: null,
+        lastError: null, lastErrorAt: null, lastErrorAgent: null, createdAt: now,
       });
     },
     async findHosted(instanceId) {
@@ -97,7 +104,7 @@ export function makeFakeHostedRepository(): FakeHostedRepository {
     async listHostedByUser(userId): Promise<HostedListItem[]> {
       return [...hosted.values()].filter((row) => row.userId === userId).map((row) => ({
         ...row, charName: credentials.get(row.credentialId)?.charName ?? '', agentName: row.assignedAgent ? agents.get(row.assignedAgent)?.name ?? null : null,
-        statusJson: ke.statuses.get(row.instanceId) ?? null, statusAt: null,
+        statusJson: ke.statuses.get(row.instanceId) ?? null, statusAt: null, disabledReason: blocks.get(activeKey(row))?.reason ?? null,
       }));
     },
     async listHostedByAgent(agentId) {
@@ -121,14 +128,14 @@ export function makeFakeHostedRepository(): FakeHostedRepository {
       const key = activeKey(row);
       if (activeKeys.has(key) && activeKeys.get(key) !== instanceId) return false;
       activeKeys.set(key, instanceId);
-      Object.assign(row, { desired: 'running', phase: 'queued', stopReason: null, retryAt: null, assignedAgent: null });
+      Object.assign(row, { desired: 'running', phase: 'queued', stopReason: null, retryAt: null, assignedAgent: null, migratingSince: null, moveTarget: null, lastError: null, lastErrorAt: null, lastErrorAgent: null });
       return true;
     },
     async markStopped(instanceId, reason) {
       const row = hosted.get(instanceId);
       if (!row) return;
       clearKey(instanceId);
-      Object.assign(row, { desired: 'stopped', phase: row.assignedAgent === null ? 'stopped' : 'stopping', stopReason: reason, retryAt: null });
+      Object.assign(row, { desired: 'stopped', phase: row.assignedAgent === null ? 'stopped' : 'stopping', stopReason: reason, retryAt: null, moveTarget: null });
       for (const token of tokens) if (token.instanceId === instanceId && token.revokedAt === null) token.revokedAt = 1;
     },
     async requestConfigSync(instanceId) {
@@ -140,14 +147,14 @@ export function makeFakeHostedRepository(): FakeHostedRepository {
     async assign(instanceId, agentId) {
       const row = hosted.get(instanceId);
       if (!row || row.assignedAgent !== null || row.desired !== 'running') return false;
-      Object.assign(row, { assignedAgent: agentId, epoch: row.epoch + 1, launchSeq: 0, phase: 'assigned', retryAt: null });
+      Object.assign(row, { assignedAgent: agentId, epoch: row.epoch + 1, launchSeq: 0, phase: 'assigned', retryAt: null, migratingSince: null, moveTarget: null });
       return true;
     },
     async release(instanceId, toQueue, reason) {
       const row = hosted.get(instanceId);
       if (!row) return null;
       const previous = row.assignedAgent;
-      Object.assign(row, { assignedAgent: null, phase: toQueue ? 'queued' : 'stopped', retryAt: null, stopReason: reason ?? row.stopReason });
+      Object.assign(row, { assignedAgent: null, phase: toQueue ? 'queued' : 'stopped', retryAt: null, migratingSince: null, stopReason: reason ?? row.stopReason });
       for (const token of tokens) if (token.instanceId === instanceId && token.revokedAt === null) token.revokedAt = 1;
       return previous;
     },
@@ -162,9 +169,38 @@ export function makeFakeHostedRepository(): FakeHostedRepository {
       Object.assign(row, { phase, retryAt, lastReportAt: now });
       return true;
     },
-    async markMigrating(instanceId, now) {
+    async markMigrating(instanceId, fromAgentId, target, now) {
       const row = hosted.get(instanceId);
-      if (row) Object.assign(row, { phase: 'migrating', migratingSince: now });
+      if (!row || row.desired !== 'running' || row.assignedAgent !== fromAgentId || row.migratingSince !== null) return false;
+      Object.assign(row, { phase: 'migrating', migratingSince: now, moveTarget: target });
+      return true;
+    },
+    async recordError(instanceId, reason, agentId, now) {
+      const row = hosted.get(instanceId);
+      if (row) Object.assign(row, { lastError: reason, lastErrorAt: now, lastErrorAgent: agentId });
+    },
+    async clearError(instanceId) {
+      const row = hosted.get(instanceId);
+      if (row) Object.assign(row, { lastError: null, lastErrorAt: null, lastErrorAgent: null });
+    },
+    async findBlock(key) {
+      return blocks.get(activeKey(key)) ?? null;
+    },
+    async insertBlock(key, reason, actorId, now) {
+      if (blocks.has(activeKey(key))) throw Object.assign(new Error('duplicate'), { errno: 1062 });
+      blocks.set(activeKey(key), { reason, blockedBy: actorId, createdAt: now });
+    },
+    async deleteBlock(key) {
+      return blocks.delete(activeKey(key));
+    },
+    async listAssignedByCharacter(key, excludeInstanceId) {
+      return [...hosted.values()].filter((row) => activeKey(row) === activeKey(key) && row.instanceId !== excludeInstanceId && row.assignedAgent !== null).map((row) => row.instanceId);
+    },
+    async listRunningByCharacter(key) {
+      return [...hosted.values()].filter((row) => activeKey(row) === activeKey(key) && row.desired === 'running').map(({ instanceId, userId }) => ({ instanceId, userId }));
+    },
+    async audit(entry) {
+      audits.push(entry);
     },
     async revokeTokens(instanceId, now) {
       for (const token of tokens) if (token.instanceId === instanceId && token.revokedAt === null) token.revokedAt = now;
@@ -189,6 +225,8 @@ export function makeFakeHostedRepository(): FakeHostedRepository {
     tokens,
     nonces,
     healthEvidence,
+    blocks,
+    audits,
     transaction: (work) => work(tx),
     async findAgent(agentId) {
       return agents.get(agentId) ?? null;

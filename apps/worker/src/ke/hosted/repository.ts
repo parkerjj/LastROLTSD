@@ -1,4 +1,6 @@
 import { MysqlDatabaseError, type MysqlDatabase, type MysqlRow } from '../../db/mysql-client';
+import { insertAdminAudit } from '../../admin/audit';
+import type { AdminAuditEntry } from '../../admin/types';
 import { txFor, type KeTx } from '../repository';
 import type { SchedulableAgent } from './policy';
 
@@ -9,6 +11,24 @@ export interface AgentRow extends SchedulableAgent {
   pubkey: Uint8Array;
   version: string | null;
   packageId: string | null;
+  /** 1、5、15 分钟平均负载；旧版 agent 不上报，为 null。 */
+  load1: number | null;
+  load5: number | null;
+  load15: number | null;
+  cpuCores: number | null;
+}
+
+/** 游戏角色：停用与跨账号查重都认它，不认某条托管记录。 */
+export interface CharacterKey {
+  nid: number;
+  aid: number;
+  cid: number;
+}
+
+export interface HostedBlock {
+  reason: string;
+  blockedBy: number | null;
+  createdAt: number;
 }
 
 export interface HostedRow {
@@ -30,6 +50,11 @@ export interface HostedRow {
   launchCommands: string[];
   lastReportAt: number | null;
   migratingSince: number | null;
+  /** 换服务器时指定的目标；清空时为 null，由调度挑选。 */
+  moveTarget: string | null;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  lastErrorAgent: string | null;
   createdAt: number;
 }
 
@@ -50,6 +75,8 @@ export interface HostedListItem extends HostedRow {
   agentName: string | null;
   statusJson: string | null;
   statusAt: number | null;
+  /** 该角色被管理员停用的原因；未停用为 null。 */
+  disabledReason: string | null;
 }
 
 export interface NewHostedToken {
@@ -80,6 +107,12 @@ export type AgentPatch = Partial<{
   status: 'online' | 'down' | 'draining';
   rejectUntil: number | null;
   reserved: number;
+  load1: number | null;
+  load5: number | null;
+  load15: number | null;
+  cpuCores: number | null;
+  accepting: boolean;
+  maxInstances: number;
 }>;
 
 /** 托管事务：既能用 KeTx 的额度/实例读写（launch 预占名额需要），也有托管自己的表。所有操作都在同一事务里。 */
@@ -117,7 +150,20 @@ export interface HostedTx {
   release(instanceId: string, toQueue: boolean, reason: string | null, now: number): Promise<string | null>;
   bumpLaunchSeq(instanceId: string, now: number): Promise<number>;
   applyReport(instanceId: string, epoch: number, phase: string, retryAt: number | null, now: number): Promise<boolean>;
-  markMigrating(instanceId: string, now: number): Promise<void>;
+  /** 标记换服务器：仅当 desired=running、仍在 fromAgentId 上且尚未迁移；返回是否生效。 */
+  markMigrating(instanceId: string, fromAgentId: string, target: string | null, now: number): Promise<boolean>;
+  /** 记录最近一次失败；reason 为 null 表示 agent 没有给出原因。 */
+  recordError(instanceId: string, reason: string | null, agentId: string, now: number): Promise<void>;
+  clearError(instanceId: string): Promise<void>;
+  /** 加锁读：与停用操作分出先后。 */
+  findBlock(key: CharacterKey): Promise<HostedBlock | null>;
+  insertBlock(key: CharacterKey, reason: string, actorId: number, now: number): Promise<void>;
+  deleteBlock(key: CharacterKey): Promise<boolean>;
+  /** 加锁读：该角色仍分配在某台 VPS 上的其他托管记录（含停止中、其他账号的）。 */
+  listAssignedByCharacter(key: CharacterKey, excludeInstanceId: string): Promise<string[]>;
+  listRunningByCharacter(key: CharacterKey): Promise<{ instanceId: string; userId: number }[]>;
+  /** 写管理员审计。外键会锁操作者与目标的用户行，必须先于 ke_agents / ke_hosted_blocks 的写入。 */
+  audit(entry: AdminAuditEntry): Promise<void>;
   revokeTokens(instanceId: string, now: number): Promise<void>;
   insertToken(token: NewHostedToken): Promise<void>;
   readStatus(instanceId: string): Promise<{ statusJson: string; statusAt: number } | null>;
@@ -164,10 +210,14 @@ function readAgent(row: MysqlRow): AgentRow {
     rejectUntil: asNullableNumber(row.reject_until),
     version: asNullableString(row.version),
     packageId: asNullableString(row.package_id),
+    load1: asNullableNumber(row.load1),
+    load5: asNullableNumber(row.load5),
+    load15: asNullableNumber(row.load15),
+    cpuCores: asNullableNumber(row.cpu_cores),
   };
 }
 
-const AGENT_COLUMNS = 'agent_id, name, pubkey, status, accepting, reserved, max_instances, mem_available_mb, last_seen, reject_until, version, package_id';
+const AGENT_COLUMNS = 'agent_id, name, pubkey, status, accepting, reserved, max_instances, mem_available_mb, last_seen, reject_until, version, package_id, load1, load5, load15, cpu_cores';
 
 function parseCommands(value: unknown): string[] {
   try {
@@ -179,7 +229,7 @@ function parseCommands(value: unknown): string[] {
   return ['ai auto'];
 }
 
-const HOSTED_COLUMNS = 'instance_id, user_id, credential_id, nid, aid, cid, desired, phase, assigned_agent, epoch, launch_seq, config_sync_seq, stop_reason, retry_at, launch_commands, last_report_at, migrating_since, created_at';
+const HOSTED_COLUMNS = 'instance_id, user_id, credential_id, nid, aid, cid, desired, phase, assigned_agent, epoch, launch_seq, config_sync_seq, stop_reason, retry_at, launch_commands, last_report_at, migrating_since, move_target, last_error, last_error_at, last_error_agent, created_at';
 
 function readHosted(row: MysqlRow): HostedRow {
   return {
@@ -200,6 +250,10 @@ function readHosted(row: MysqlRow): HostedRow {
     launchCommands: parseCommands(row.launch_commands),
     lastReportAt: asNullableNumber(row.last_report_at),
     migratingSince: asNullableNumber(row.migrating_since),
+    moveTarget: asNullableString(row.move_target),
+    lastError: asNullableString(row.last_error),
+    lastErrorAt: asNullableNumber(row.last_error_at),
+    lastErrorAgent: asNullableString(row.last_error_agent),
     createdAt: asNumber(row.created_at),
   };
 }
@@ -227,11 +281,13 @@ function hostedTxFor(db: MysqlDatabase): HostedTx {
       const map: Record<string, string> = {
         lastSeen: 'last_seen', memAvailableMb: 'mem_available_mb', version: 'version', packageId: 'package_id',
         status: 'status', rejectUntil: 'reject_until', reserved: 'reserved',
+        load1: 'load1', load5: 'load5', load15: 'load15', cpuCores: 'cpu_cores', accepting: 'accepting', maxInstances: 'max_instances',
       };
       for (const [key, column] of Object.entries(map)) {
         if (key in patch) {
           sets.push(`${column} = ?`);
-          values.push((patch as Record<string, unknown>)[key]);
+          const value = (patch as Record<string, unknown>)[key];
+          values.push(typeof value === 'boolean' ? Number(value) : value);
         }
       }
       if (sets.length === 0) return;
@@ -324,11 +380,12 @@ function hostedTxFor(db: MysqlDatabase): HostedTx {
 
     async listHostedByUser(userId) {
       const rows = await db.all<MysqlRow>(
-        `SELECT h.${HOSTED_COLUMNS.split(', ').join(', h.')}, c.char_name, a.name AS agent_name, s.status_json, s.status_at
+        `SELECT h.${HOSTED_COLUMNS.split(', ').join(', h.')}, c.char_name, a.name AS agent_name, s.status_json, s.status_at, b.reason AS disabled_reason
          FROM ke_hosted_instances AS h
          INNER JOIN ke_hosted_credentials AS c ON c.id = h.credential_id
          LEFT JOIN ke_agents AS a ON a.agent_id = h.assigned_agent
          LEFT JOIN ke_instance_status AS s ON s.instance_id = h.instance_id
+         LEFT JOIN ke_hosted_blocks AS b ON b.nid = h.nid AND b.aid = h.aid AND b.cid = h.cid
          WHERE h.user_id = ? ORDER BY h.created_at, h.instance_id`,
         [userId],
       );
@@ -338,6 +395,7 @@ function hostedTxFor(db: MysqlDatabase): HostedTx {
         agentName: asNullableString(row.agent_name),
         statusJson: asNullableString(row.status_json),
         statusAt: asNullableNumber(row.status_at),
+        disabledReason: asNullableString(row.disabled_reason),
       }));
     },
 
@@ -368,7 +426,7 @@ function hostedTxFor(db: MysqlDatabase): HostedTx {
       if (hosted === null) return false;
       try {
         const result = await db.run(
-          "UPDATE ke_hosted_instances SET desired = 'running', phase = 'queued', active_char_key = ?, stop_reason = NULL, retry_at = NULL, assigned_agent = NULL, updated_at = ? WHERE instance_id = ? AND desired = 'stopped' AND assigned_agent IS NULL",
+          "UPDATE ke_hosted_instances SET desired = 'running', phase = 'queued', active_char_key = ?, stop_reason = NULL, retry_at = NULL, assigned_agent = NULL, migrating_since = NULL, move_target = NULL, last_error = NULL, last_error_at = NULL, last_error_agent = NULL, updated_at = ? WHERE instance_id = ? AND desired = 'stopped' AND assigned_agent IS NULL",
           [activeCharKey({ nid: asNumber(hosted.nid), aid: asNumber(hosted.aid), cid: asNumber(hosted.cid) }), now, instanceId],
         );
         return result.affectedRows === 1;
@@ -380,7 +438,7 @@ function hostedTxFor(db: MysqlDatabase): HostedTx {
 
     async markStopped(instanceId, reason, now) {
       await db.run(
-        "UPDATE ke_hosted_instances SET desired = 'stopped', active_char_key = NULL, phase = CASE WHEN assigned_agent IS NULL THEN 'stopped' ELSE 'stopping' END, stop_reason = ?, retry_at = NULL, updated_at = ? WHERE instance_id = ?",
+        "UPDATE ke_hosted_instances SET desired = 'stopped', active_char_key = NULL, phase = CASE WHEN assigned_agent IS NULL THEN 'stopped' ELSE 'stopping' END, stop_reason = ?, retry_at = NULL, move_target = NULL, updated_at = ? WHERE instance_id = ?",
         [reason, now, instanceId],
       );
       await db.run('UPDATE ke_hosted_tokens SET revoked_at = ? WHERE instance_id = ? AND revoked_at IS NULL', [now, instanceId]);
@@ -396,13 +454,14 @@ function hostedTxFor(db: MysqlDatabase): HostedTx {
 
     async assign(instanceId, agentId, now) {
       const result = await db.run(
-        "UPDATE ke_hosted_instances SET assigned_agent = ?, epoch = epoch + 1, launch_seq = 0, phase = 'assigned', retry_at = NULL, migrating_since = NULL, updated_at = ? WHERE instance_id = ? AND assigned_agent IS NULL AND desired = 'running'",
+        "UPDATE ke_hosted_instances SET assigned_agent = ?, epoch = epoch + 1, launch_seq = 0, phase = 'assigned', retry_at = NULL, migrating_since = NULL, move_target = NULL, updated_at = ? WHERE instance_id = ? AND assigned_agent IS NULL AND desired = 'running'",
         [agentId, now, instanceId],
       );
       return result.affectedRows === 1;
     },
 
     async release(instanceId, toQueue, reason, now) {
+      // 不清 move_target：没有空位而排队时，之后的调度仍要优先去原定目标。
       const row = await db.first<MysqlRow>('SELECT assigned_agent FROM ke_hosted_instances WHERE instance_id = ?', [instanceId]);
       const previous = row === null ? null : asNullableString(row.assigned_agent);
       await db.run(
@@ -427,9 +486,54 @@ function hostedTxFor(db: MysqlDatabase): HostedTx {
       return result.affectedRows === 1;
     },
 
-    async markMigrating(instanceId, now) {
-      await db.run("UPDATE ke_hosted_instances SET phase = 'migrating', migrating_since = ?, updated_at = ? WHERE instance_id = ?", [now, now, instanceId]);
+    async markMigrating(instanceId, fromAgentId, target, now) {
+      const result = await db.run(
+        "UPDATE ke_hosted_instances SET phase = 'migrating', migrating_since = ?, move_target = ?, updated_at = ? WHERE instance_id = ? AND desired = 'running' AND assigned_agent = ? AND migrating_since IS NULL",
+        [now, target, now, instanceId, fromAgentId],
+      );
+      return result.affectedRows === 1;
     },
+
+    async recordError(instanceId, reason, agentId, now) {
+      await db.run('UPDATE ke_hosted_instances SET last_error = ?, last_error_at = ?, last_error_agent = ? WHERE instance_id = ?', [reason, now, agentId, instanceId]);
+    },
+
+    async clearError(instanceId) {
+      await db.run('UPDATE ke_hosted_instances SET last_error = NULL, last_error_at = NULL, last_error_agent = NULL WHERE instance_id = ?', [instanceId]);
+    },
+
+    async findBlock(key) {
+      const rows = await db.all<MysqlRow>('SELECT reason, blocked_by, created_at FROM ke_hosted_blocks WHERE nid = ? AND aid = ? AND cid = ? FOR SHARE', [key.nid, key.aid, key.cid]);
+      const row = rows[0];
+      return row === undefined ? null : { reason: String(row.reason), blockedBy: asNullableNumber(row.blocked_by), createdAt: asNumber(row.created_at) };
+    },
+
+    async insertBlock(key, reason, actorId, now) {
+      await db.run('INSERT INTO ke_hosted_blocks (nid, aid, cid, reason, blocked_by, created_at) VALUES (?, ?, ?, ?, ?, ?)', [key.nid, key.aid, key.cid, reason, actorId, now]);
+    },
+
+    async deleteBlock(key) {
+      const result = await db.run('DELETE FROM ke_hosted_blocks WHERE nid = ? AND aid = ? AND cid = ?', [key.nid, key.aid, key.cid]);
+      return result.affectedRows === 1;
+    },
+
+    async listAssignedByCharacter(key, excludeInstanceId) {
+      const rows = await db.all<MysqlRow>(
+        'SELECT instance_id FROM ke_hosted_instances WHERE nid = ? AND aid = ? AND cid = ? AND instance_id <> ? AND assigned_agent IS NOT NULL FOR SHARE',
+        [key.nid, key.aid, key.cid, excludeInstanceId],
+      );
+      return rows.map((row) => String(row.instance_id));
+    },
+
+    async listRunningByCharacter(key) {
+      const rows = await db.all<MysqlRow>(
+        "SELECT instance_id, user_id FROM ke_hosted_instances WHERE nid = ? AND aid = ? AND cid = ? AND desired = 'running'",
+        [key.nid, key.aid, key.cid],
+      );
+      return rows.map((row) => ({ instanceId: String(row.instance_id), userId: asNumber(row.user_id) }));
+    },
+
+    audit: (entry) => insertAdminAudit(db, entry),
 
     async revokeTokens(instanceId, now) {
       await db.run('UPDATE ke_hosted_tokens SET revoked_at = ? WHERE instance_id = ? AND revoked_at IS NULL', [now, instanceId]);
