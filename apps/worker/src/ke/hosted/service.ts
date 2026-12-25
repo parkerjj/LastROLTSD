@@ -141,6 +141,11 @@ function unavailable(): KeFailure {
   return new KeFailure('KE_UNAVAILABLE', 503, '授权服务暂不可用');
 }
 
+/** 停用原因只给角色所有者看：登记人可能不是原用户，所以错误里不带原因。 */
+function disabled(): KeFailure {
+  return new KeFailure('KE_HOSTED_DISABLED', 403, '该角色已被管理员停用');
+}
+
 function newInstanceId(): string {
   return crypto.randomUUID();
 }
@@ -189,8 +194,12 @@ export function createHostedService(
       const timestamp = now();
       await tx.ke.lockUser(userId);
       const hosting = await tx.ke.readHostingEntitlement(userId, timestamp);
-      const running = (await tx.listHostedByUser(userId)).filter((row) => row.desired === 'running');
-      if (running.length === 0) return 0;
+      const desiredRunning = (await tx.listHostedByUser(userId)).filter((row) => row.desired === 'running');
+      // 停用分两步提交，第二步可能中断：这里把已停用却仍在运行的补停，并且不让它们占用下面的名额判定。
+      const blocked = desiredRunning.filter((row) => row.disabledReason !== null);
+      for (const row of blocked) await tx.markStopped(row.instanceId, 'disabled', timestamp);
+      const running = desiredRunning.filter((row) => row.disabledReason === null);
+      if (running.length === 0) return blocked.length;
       // 与心跳收敛（KeService.heartbeat）用同一个年龄口径：ke_instances.started_at，而不是托管记录的登记时间，
       // 否则登记顺序与启动顺序不一致时，两条路径会选出不同的幸存者，导致全部被停。
       // 尚未启动的（没有 started_at）排在所有已启动的之后，彼此仍按登记顺序（running 已按 created_at 排序）。
@@ -200,7 +209,7 @@ export function createHostedService(
         startedAt: (await tx.ke.findInstance(row.instanceId))?.started_at ?? timestamp + index,
       })));
       const verdicts = planConvergence({ eligible: hostingEligible(hosting), slots: hosting.slots, instances });
-      let stopped = 0;
+      let stopped = blocked.length;
       for (const verdict of verdicts) {
         if (verdict.action === 'kick_quota_shrunk') continue;
         await tx.markStopped(verdict.instanceId, verdict.action === 'stop_over_cap' ? 'over-hosting-cap' : 'no-hosting-entitlement', timestamp);
@@ -277,6 +286,7 @@ export function createHostedService(
       try {
         await repository.transaction(async (tx) => {
           await tx.ke.lockUser(owner);
+          if (await tx.findBlock(input) !== null) throw disabled();
           const hosting = await tx.ke.readHostingEntitlement(owner, timestamp);
           if (!hostingEligible(hosting)) throw new KeFailure('KE_HOSTING_ENTITLEMENT_REQUIRED', 403, '账号没有离线挂机资格');
           if (await tx.countCredentials(owner) >= MAX_CREDENTIALS_PER_USER) {
@@ -308,6 +318,7 @@ export function createHostedService(
         await tx.ke.lockUser(owner);
         const row = await tx.findHosted(instanceId);
         if (row === null || row.userId !== owner) throw notFound();
+        if (await tx.findBlock(row) !== null) throw disabled();
         if (row.desired !== 'stopped' || row.assignedAgent !== null) {
           throw new KeFailure('KE_HOSTED_NOT_STOPPED', 409, '请先停止托管实例');
         }
@@ -333,6 +344,7 @@ export function createHostedService(
         if (character?.user_id != null && character.user_id !== owner) {
           throw new KeFailure('KE_HOSTED_CHARACTER_UNAVAILABLE', 409, '该角色暂时无法托管');
         }
+        if (await tx.findBlock(row) !== null) throw disabled();
         if (row.desired === 'running') return { notify: [] }; // 幂等
         if (row.desired === 'stopped' && row.assignedAgent !== null) {
           // 上一次停止还没收到 agent 的回执：稍后再试，而不是误报“角色被占用”。
@@ -342,7 +354,9 @@ export function createHostedService(
         if (await tx.countHostedRecords(owner) >= hostedCap(hosting)) {
           throw new KeFailure('KE_HOSTED_CAP_REACHED', 409, '运行中的托管实例已达上限');
         }
-        if (!await tx.markRunning(instanceId, timestamp)) {
+        // 停止时会立刻放开 active_char_key，但旧进程要到下一次租约才退出：
+        // 换绑后的新账号必须等旧账号名下的记录释放归属，否则同一角色会在两台 VPS 上同时登录。
+        if ((await tx.listAssignedByCharacter(row, instanceId)).length > 0 || !await tx.markRunning(instanceId, timestamp)) {
           throw new KeFailure('KE_HOSTED_CHARACTER_BUSY', 409, '该角色已有运行中的托管实例');
         }
         const agentId = await schedule(tx, { ...row, desired: 'running', assignedAgent: null }, timestamp);
@@ -460,6 +474,10 @@ export function createHostedService(
         // 幂等只豁免“预占名额”这一步：以下校验每次重放都重新做（6A 的 I9）。
         if (row.epoch !== epoch) throw new KeFailure('KE_EPOCH_STALE', 409, '托管实例已被改派');
         if (row.desired !== 'running') throw new KeFailure('KE_INSTANCE_NOT_ACTIVE', 409, '托管实例未处于运行状态');
+        if (await tx.findBlock(row) !== null) {
+          await tx.markStopped(instanceId, 'disabled', timestamp);
+          return { denied: disabled() };
+        }
         const hosting = await tx.ke.readHostingEntitlement(row.userId, timestamp);
         if (!hostingEligible(hosting)) {
           await tx.markStopped(instanceId, 'no-hosting-entitlement', timestamp);
@@ -476,6 +494,10 @@ export function createHostedService(
         // I15：同角色存在存活的非托管会话就等待，不顶用户。
         const same = await tx.ke.listSameCharacter(row.userId, row.aid, row.cid, row.nid, instanceId);
         if (same.some((item) => !item.hosted && (item.state === 'ACTIVE' ? (item.last_heartbeat_at ?? 0) > threshold : item.updated_at > threshold))) {
+          throw new KeFailure('KE_CHARACTER_IN_USE', 409, '该角色正在被其他会话使用');
+        }
+        // 上面只查同一账号；换绑前的账号可能还有没退出的托管进程。
+        if ((await tx.listAssignedByCharacter(row, instanceId)).length > 0) {
           throw new KeFailure('KE_CHARACTER_IN_USE', 409, '该角色正在被其他会话使用');
         }
         // I3：先预占额度，再发凭据。预占 = 把该实例置 ACTIVE（心跳时间 now），按现有规则立即计入额度。

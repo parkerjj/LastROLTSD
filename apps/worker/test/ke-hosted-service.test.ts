@@ -678,3 +678,66 @@ describe('agent 鉴权与模块密钥', () => {
     await expect(service.moduleKeys(agent, { modules: ['core'], kePublicKey: new Uint8Array(32) })).rejects.toMatchObject({ code: 'KE_AGENT_FENCED' });
   });
 });
+
+const leaseInput = (instances: { id: string; epoch: number; phase: string; retryAt: number | null }[] = []) =>
+  ({ version: '1', packageId: 'pkg', memAvailableMb: 1500, cleanSlate: false, instances });
+const BLOCK = { reason: '测试', blockedBy: 1, createdAt: 1 };
+const CHAR_KEY = '3:1000001:2000002';
+
+describe('管理员停用与跨账号防双开', () => {
+  it('停用的角色：登记、启动、删除都被拒绝，换个账号也一样', async () => {
+    const { service, repo } = setup();
+    const { id } = await create(service);
+    repo.blocks.set(CHAR_KEY, BLOCK);
+    const denied = { code: 'KE_HOSTED_DISABLED', status: 403, publicMessage: '该角色已被管理员停用' };
+    await expect(service.start(String(USER), id)).rejects.toMatchObject(denied);
+    await expect(service.remove(String(USER), id)).rejects.toMatchObject(denied);
+    await expect(create(service, 1000001, OTHER_USER)).rejects.toMatchObject(denied);
+    expect(repo.hosted.get(id)!.desired).toBe('stopped');
+  });
+
+  it('launch 时发现已停用：拒绝，并把漏停的记录停掉', async () => {
+    const { service, repo } = setup();
+    const { id } = await create(service);
+    await service.start(String(USER), id);
+    repo.blocks.set(CHAR_KEY, BLOCK);
+    await expect(service.launch(repo.agents.get(AGENT_A)!, id, 1)).rejects.toMatchObject({ code: 'KE_HOSTED_DISABLED' });
+    expect(repo.hosted.get(id)).toMatchObject({ desired: 'stopped', stopReason: 'disabled' });
+  });
+
+  it('租约对账补停漏掉的停用角色，不影响同一用户的其他角色', async () => {
+    const { service, repo } = setup();
+    const { id } = await create(service);
+    const { id: other } = await create(service, 1000009);
+    await service.start(String(USER), id);
+    await service.start(String(USER), other);
+    repo.blocks.set(CHAR_KEY, BLOCK);
+    const lease = await service.lease(repo.agents.get(AGENT_A)!, leaseInput());
+    expect(Object.fromEntries(lease.instances.map((item) => [item.id, item.desired]))).toEqual({ [id]: 'stopped', [other]: 'running' });
+    expect(repo.hosted.get(id)!.stopReason).toBe('disabled');
+  });
+
+  it('换绑后：旧账号的进程退出前，新账号不能启动同一角色', async () => {
+    const { service, repo } = setup({ agents: [AGENT_A, AGENT_B] });
+    const { id: old } = await create(service);
+    await service.start(String(USER), old);
+    const agent = repo.agents.get(repo.hosted.get(old)!.assignedAgent!)!;
+    await service.stop(String(USER), old);
+    const { id: next } = await create(service, 1000001, OTHER_USER);
+    await expect(service.start(String(OTHER_USER), next)).rejects.toMatchObject({ code: 'KE_HOSTED_CHARACTER_BUSY' });
+    expect(repo.hosted.get(next)!.desired).toBe('stopped');
+    await service.report(agent, old, { epoch: 1, phase: 'stopped', retryAt: null });
+    await service.start(String(OTHER_USER), next);
+    expect(repo.hosted.get(next)!.desired).toBe('running');
+  });
+
+  it('launch 时另一账号的同角色仍挂在某台 VPS 上：等待，不发凭据', async () => {
+    const { service, repo } = setup();
+    const { id: old } = await create(service);
+    const { id: next } = await create(service, 1000001, OTHER_USER);
+    await service.start(String(OTHER_USER), next);
+    repo.hosted.get(old)!.assignedAgent = AGENT_B;
+    await expect(service.launch(repo.agents.get(AGENT_A)!, next, 1)).rejects.toMatchObject({ code: 'KE_CHARACTER_IN_USE' });
+    expect(repo.tokens).toHaveLength(0);
+  });
+});
