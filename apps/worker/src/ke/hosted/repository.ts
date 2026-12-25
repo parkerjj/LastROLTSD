@@ -518,11 +518,13 @@ function hostedTxFor(db: MysqlDatabase): HostedTx {
     },
 
     async listAssignedByCharacter(key, excludeInstanceId) {
+      // 必须走角色索引：把 assigned_agent 条件写进 SQL 时，优化器会改走 idx_ke_hosted_agent，锁住所有已分配的记录。
+      // 用排他锁并按同一索引顺序加锁：两个账号同时启动同一角色时排队，而不是互相持有共享锁再升级造成死锁。
       const rows = await db.all<MysqlRow>(
-        'SELECT instance_id FROM ke_hosted_instances WHERE nid = ? AND aid = ? AND cid = ? AND instance_id <> ? AND assigned_agent IS NOT NULL FOR SHARE',
-        [key.nid, key.aid, key.cid, excludeInstanceId],
+        'SELECT instance_id, assigned_agent FROM ke_hosted_instances FORCE INDEX (idx_ke_hosted_char) WHERE nid = ? AND aid = ? AND cid = ? FOR UPDATE',
+        [key.nid, key.aid, key.cid],
       );
-      return rows.map((row) => String(row.instance_id));
+      return rows.filter((row) => row.assigned_agent !== null && row.instance_id !== excludeInstanceId).map((row) => String(row.instance_id));
     },
 
     async listRunningByCharacter(key) {
