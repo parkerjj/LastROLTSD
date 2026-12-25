@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>托管管理 · 页面稿</title>
+<style>
+  :root {
+    color-scheme: light;
+    --forest: #1d332b; --ink: #29362f; --muted: #626c64; --line: #d1c7b6; --line-strong: #aa9d88;
+    --paper: #f7f4ee; --sheet: #fffdf8; --page: #eee8dc; --cream: #fff8ee; --gold: #c69445;
+    --buy: #2c7a59; --buy-strong: #1f5e43; --buy-soft: #e3efe8;
+    --sell: #c04938; --sell-strong: #973729; --sell-soft: #f9e7e2; --sell-line: #e2b6ad;
+    --tip: #a97b24; --tip-strong: #74530f; --tip-soft: #f5ead0; --tip-line: #e1cb94;
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+    color: var(--ink); background: var(--page);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-size: 14px; line-height: 1.55; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+  .wrap { width: min(1240px, 100% - 40px); margin-inline: auto; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  .draft { background: var(--forest); color: var(--cream); font-size: 12.5px; }
+  .draft .wrap { padding-block: 7px; }
+
+  .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 26px 0 18px; }
+  .crumb { color: var(--muted); font-size: 13px; }
+  .crumb a { color: var(--buy-strong); }
+  h1 { margin: 4px 0 0; color: var(--forest); font: 700 28px/1.25 Georgia, "Microsoft YaHei", "Noto Serif CJK SC", serif; }
+  h2 { margin: 0; color: var(--forest); font-size: 16px; }
+  .fresh { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
+
+  .btn { min-height: 34px; padding: 4px 13px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); font-size: 13px; font-weight: 700; white-space: nowrap; }
+  .btn:hover:not(:disabled) { background: #fff; border-color: var(--forest); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .btn-main { color: #fff; background: var(--forest); border-color: var(--forest); }
+  .btn-main:hover:not(:disabled) { background: #2a493e; }
+  .btn-go { color: var(--buy-strong); }
+  .btn-warn { color: var(--sell-strong); border-color: var(--sell-line); background: #fdf6f3; }
+  .btn-warn:hover:not(:disabled) { background: var(--sell); border-color: var(--sell); color: #fff; }
+
+  /* VPS：一格就是一个挂机名额 */
+  .fleet { background: var(--sheet); border: 1px solid var(--line-strong); border-radius: 10px; }
+  .fleet-head { display: flex; justify-content: space-between; align-items: center; gap: 12px 24px; flex-wrap: wrap; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--muted); font-size: 12.5px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .vps { display: grid; grid-template-columns: 170px minmax(0, 1fr) 236px; gap: 18px 28px; align-items: start; padding: 18px 20px; }
+  .vps + .vps { border-top: 1px solid var(--line); }
+  .vps-name { padding: 0; border: 0; background: none; color: var(--forest); font: 700 19px/1.3 Georgia, serif; text-align: left; }
+  .vps-name:hover { text-decoration: underline; text-underline-offset: 4px; }
+  .vps-state { display: flex; align-items: center; gap: 7px; margin-top: 3px; font-size: 13px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--buy); flex: none; }
+  .dot.is-paused { background: var(--gold); }
+  .vps-meta { margin-top: 6px; color: var(--muted); font-size: 12.5px; }
+  .slots { display: flex; flex-wrap: wrap; gap: 4px; }
+  .slot { width: 20px; height: 20px; padding: 0; border: 1px solid transparent; border-radius: 3px; }
+  .slot-running { background: var(--buy); }
+  .slot-backoff { background: var(--gold); }
+  .slot-starting { background: #fff; border: 2px solid var(--buy); }
+  .slot-moving { background: repeating-linear-gradient(45deg, var(--line-strong) 0 3px, #fff 3px 6px); border-color: var(--line-strong); }
+  .slot-free { border: 1px dashed var(--line-strong); background: transparent; }
+  button.slot:hover { box-shadow: 0 0 0 2px var(--forest); }
+  .legend .slot { width: 14px; height: 14px; display: inline-block; }
+  .slot-caption { margin-top: 9px; font-size: 13px; }
+  .load { display: grid; gap: 7px; font-size: 13px; }
+  .load-nums { grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .load-nums dt { font-size: 12.5px; }
+  .load-nums dd { font-weight: 700; }
+  .load-high { color: var(--sell-strong); font-size: 12.5px; }
+  .gauge-track { height: 7px; border-radius: 4px; background: #e6decf; overflow: hidden; }
+  .gauge-track i { display: block; height: 100%; background: var(--forest); }
+  .gauge-track i.is-high { background: var(--sell); }
+  .vps-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+  /* 角色列表 */
+  .roles { margin: 26px 0 60px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  .tab { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 6px 13px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font-size: 13px; }
+  .tab b { font-variant-numeric: tabular-nums; }
+  .tab[aria-pressed="true"] { background: var(--forest); border-color: var(--forest); color: var(--cream); }
+  .tab.is-bad:not([aria-pressed="true"]) { border-color: var(--sell-line); background: var(--sell-soft); color: var(--sell-strong); }
+  .filters { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+  .filters input, .filters select, .field input, .field textarea, .field select { min-height: 38px; padding: 6px 11px; border: 1px solid var(--line-strong); border-radius: 6px; background: #fff; }
+  .filters input { flex: 1 1 280px; }
+  .sheet { background: var(--sheet); border: 1px solid var(--line-strong); border-radius: 10px; overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; }
+  th { padding: 10px 14px; text-align: left; color: var(--muted); font-size: 12.5px; font-weight: 700; background: var(--paper); border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 10px 14px; border-bottom: 1px solid #e6decf; vertical-align: top; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: #faf5ea; }
+  tbody tr.is-open { background: #f3ecdc; }
+  .role-name { padding: 0; border: 0; background: none; color: var(--forest); font-weight: 700; text-align: left; }
+  .sub { color: var(--muted); font-size: 12.5px; }
+  .why { margin-top: 4px; font-size: 12.5px; color: var(--ink); max-width: 34ch; }
+  .stamp { display: inline-block; padding: 1px 9px; border: 1px solid currentColor; border-radius: 3px; font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+  .stamp-good { color: var(--buy-strong); background: var(--buy-soft); }
+  .stamp-wait { color: var(--tip-strong); background: var(--tip-soft); }
+  .stamp-idle { color: var(--muted); background: var(--paper); }
+  .stamp-bad { color: var(--sell-strong); background: var(--sell-soft); }
+  .more { width: 100%; padding: 12px; border: 0; border-top: 1px solid var(--line); background: var(--paper); font-weight: 700; font-size: 13px; }
+  .empty { padding: 34px 20px; text-align: center; color: var(--muted); }
+
+  /* 详情侧栏 */
+  .drawer { position: fixed; z-index: 20; inset: 0 0 0 auto; width: min(440px, 100%); display: flex; flex-direction: column; background: var(--sheet); border-left: 1px solid var(--line-strong); box-shadow: -18px 0 40px rgba(74, 57, 35, .18); transform: translateX(105%); visibility: hidden; transition: transform .2s ease-out, visibility 0s .2s; }
+  .drawer.is-open { transform: none; visibility: visible; transition: transform .2s ease-out; }
+  .drawer-head { display: flex; justify-content: space-between; gap: 12px; padding: 18px 22px 14px; border-bottom: 1px solid var(--line); }
+  .drawer-head h2 { font: 700 21px/1.3 Georgia, "Microsoft YaHei", serif; }
+  .drawer-body { flex: 1; overflow-y: auto; padding: 16px 22px 40px; }
+  .drawer section + section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+  .drawer h3 { margin: 0 0 8px; font-size: 14px; color: var(--forest); }
+  .note { padding: 10px 13px; border-radius: 6px; background: var(--tip-soft); border: 1px solid var(--tip-line); font-size: 13px; }
+  .note.is-bad { background: var(--sell-soft); border-color: var(--sell-line); }
+  .note b { display: block; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .drawer dl, .load-nums { display: grid; margin: 0; }
+  .drawer dl { grid-template-columns: 96px 1fr; gap: 6px 12px; margin: 0; font-size: 13.5px; }
+  dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
+  .plain { margin: 0; padding: 0; list-style: none; display: grid; gap: 7px; font-size: 13.5px; }
+  .plain li { display: flex; justify-content: space-between; gap: 12px; }
+  .link { padding: 0; border: 0; background: none; color: var(--buy-strong); font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+
+  dialog { width: min(480px, calc(100% - 32px)); padding: 0; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--sheet); color: var(--ink); }
+  dialog::backdrop { background: rgba(29, 51, 43, .45); }
+  .dlg { padding: 20px 22px; display: grid; gap: 13px; }
+  .dlg p { margin: 0; }
+  .dlg h2 { font-size: 18px; }
+  .dlg-foot { display: flex; justify-content: flex-end; gap: 9px; margin-top: 4px; }
+  .field { display: grid; gap: 5px; font-size: 13px; font-weight: 700; }
+  .field input, .field textarea, .field select { width: 100%; font-weight: 400; }
+
+  .toast { position: fixed; z-index: 30; left: 50%; bottom: 26px; transform: translateX(-50%); max-width: calc(100% - 32px); padding: 11px 18px; border-radius: 6px; background: var(--forest); color: var(--cream); font-size: 13.5px; }
+  .toast[hidden] { display: none; }
+
+  @media (max-width: 860px) {
+    .wrap { width: calc(100% - 28px); }
+    .vps { grid-template-columns: 1fr; gap: 13px; padding: 16px; }
+    thead { display: none; }
+    table, tbody, tr, td { display: block; }
+    tbody tr { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+    td { padding: 2px 0; border: 0; }
+    td[data-label]::before { content: attr(data-label) "："; color: var(--muted); font-size: 12.5px; }
+    .btn, .tab { min-height: 42px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .drawer, .drawer.is-open { transition: none; } }
+</style>
+</head>
+<body>
+<div class="draft"><div class="wrap">页面稿：数据都是编的，按钮可以点，不会影响真实服务器。</div></div>
+
+<main class="wrap">
+  <header class="page-head">
+    <div>
+      <div class="crumb"><a href="#">管理员后台</a> / 托管管理</div>
+      <h1>托管管理</h1>
+    </div>
+    <div class="fresh"><span>每 30 秒自动刷新，刚刚更新</span><button class="btn" data-act="refresh">立即刷新</button></div>
+  </header>
+
+  <section class="fleet" aria-labelledby="fleet-title">
+    <div class="fleet-head">
+      <h2 id="fleet-title">服务器</h2>
+      <div class="legend" aria-label="图例">
+        <span><i class="slot slot-running"></i>运行中</span>
+        <span><i class="slot slot-starting"></i>启动中</span>
+        <span><i class="slot slot-backoff"></i>等待重连</span>
+        <span><i class="slot slot-moving"></i>停止或迁移中</span>
+        <span><i class="slot slot-free"></i>空位</span>
+      </div>
+    </div>
+    <div id="fleet"></div>
+  </section>
+
+  <section class="roles" aria-labelledby="roles-title">
+    <h2 id="roles-title">托管角色</h2>
+    <div class="tabs" id="tabs"></div>
+    <div class="filters">
+      <input id="q" type="search" placeholder="搜索角色名、用户昵称、邮箱或用户编号" aria-label="搜索">
+      <select id="vps-filter" aria-label="服务器"></select>
+    </div>
+    <div class="sheet" id="table"></div>
+  </section>
+</main>
+
+<aside class="drawer" id="drawer" aria-label="角色详情"></aside>
+<dialog id="dialog"></dialog>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = (n) => n.toLocaleString("zh-CN");
+let seed = 7;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const pick = (list) => list[Math.floor(rnd() * list.length)];
+
+const vps = [
+  { id: "vps-1", cap: 40, open: true, seen: 20, cores: 2, load: [1.02, 0.91, 0.88], ver: "0.1.148" },
+  { id: "vps-2", cap: 40, open: true, seen: 41, cores: 2, load: [2.31, 2.14, 1.76], ver: "0.1.148" },
+  { id: "vps-3", cap: 30, open: false, seen: 12, cores: 2, load: [0.38, 0.41, 0.4], ver: "0.1.147" },
+];
+const PHASE = {
+  running: ["运行中", "good"], starting: ["启动中", "wait"], queued: ["排队中", "wait"], backoff: ["等待重连", "wait"],
+  stopping: ["停止中", "wait"], migrating: ["迁移中", "wait"], stopped: ["已停止", "idle"], error: ["需要处理", "bad"], disabled: ["已停用", "bad"],
+};
+const TABS = [
+  ["all", "全部", () => true],
+  ["error", "需要处理", (r) => r.phase === "error"],
+  ["running", "运行中", (r) => r.phase === "running"],
+  ["backoff", "等待重连", (r) => r.phase === "backoff"],
+  ["busy", "排队或切换中", (r) => ["queued", "starting", "stopping", "migrating"].includes(r.phase)],
+  ["stopped", "已停止", (r) => r.phase === "stopped"],
+  ["disabled", "已停用", (r) => r.phase === "disabled"],
+];
+const names = "夜雨听风 月下独酌 南门卖菜 普隆德拉小贩 波利收藏家 青箭 白露为霜 铁匠老王 一箭穿心 天津四 小恶魔帽 沉默术士 橘子汽水 北极熊猫 斐扬弓手 祭司阿宁 龙之谷守夜人 半糖去冰 老猫 梦罗克旅人".split(" ");
+const suffix = ["", "二号", "三号", "小号"];
+const maps = ["prt_fild08", "gef_fild10", "moc_fild17", "pay_dun03", "gl_knt01", "mjolnir_05", "abyss_03", "lhz_dun02"];
+const mobs = ["邪骸战士", "深渊骑士", "兽人战士", "血骑士", "蝎子王"];
+const users = names.map((n, i) => ({ id: 12 + i * 7, name: n, mail: `player${12 + i * 7}@example.com`, quota: 4, until: `2027-0${1 + (i % 6)}-1${i % 9}`, expired: false }));
+users[19].until = "2026-12-20"; users[19].expired = true;
+
+const roles = [];
+function add(phase, at, why) {
+  const i = roles.length, u = users[i % 20], lv = 60 + Math.floor(rnd() * 39), hpMax = 4000 + Math.floor(rnd() * 9000);
+  roles.push({
+    id: i, user: u, name: u.name + suffix[Math.floor(i / 20) % 4], phase, vps: at, why, lv, job: 30 + Math.floor(rnd() * 20),
+    map: pick(maps), x: 40 + Math.floor(rnd() * 200), y: 40 + Math.floor(rnd() * 200), hpMax, hp: Math.floor(hpMax * (.5 + rnd() * .5)),
+    spMax: 420, sp: 90 + Math.floor(rnd() * 300), weight: 20 + Math.floor(rnd() * 60), zeny: Math.floor(rnd() * 9e6), age: 1 + Math.floor(rnd() * 5),
+    hours: 2 + Math.floor(rnd() * 40), kills: 300 + Math.floor(rnd() * 9000), items: 100 + Math.floor(rnd() * 3000), gain: Math.floor(rnd() * 2e6), deaths: Math.floor(rnd() * 4),
+    acct: "ro" + pick(["mage", "bow", "axe", "cat"]) + (1000 + Math.floor(rnd() * 8999)), shown: false,
+  });
+}
+const back = [["账号在别处登录", "23 分钟后重试"], ["连不上游戏服务器", "4 分钟后重试"], ["用户自己开着 KE", "6 分钟后重试"], ["账号的实例额度已满", "3 分钟后重试"], ["连接中断，原因未知", "2 分钟后重试"]];
+[["vps-1", 22, 2, 0], ["vps-2", 27, 3, 1], ["vps-3", 11, 0, 0]].forEach(([id, run, bo, st]) => {
+  for (let i = 0; i < run; i++) add("running", id);
+  for (let i = 0; i < bo; i++) add("backoff", id, pick(back));
+  for (let i = 0; i < st; i++) add("starting", id);
+});
+add("error", null, ["游戏账号或密码不正确", "2 小时前在 vps-2 登录失败，已停止重试", "用户需要删除这个角色，再用正确的密码重新添加。"]);
+add("error", null, ["程序连续崩溃 5 次", "今天 03:12 在 vps-1，已停止重试", "可以先点启动再试一次；再次崩溃就需要查日志。"]);
+add("error", null, ["网站上没有这个角色的挂机配置", "昨天 22:40 在 vps-1，已停止重试", "需要用户先在「我的 KE 配置」里保存一份配置。"]);
+add("disabled", null, ["停用原因：多次投诉抢怪", "管理员于 12-22 停用，用户能看到这条原因"]);
+add("stopped", null, ["用户手动停止", "3 小时前"]);
+add("stopped", null, ["离线挂机已到期", "5 天前自动停止"]);
+roles.at(-1).user = users[19];
+add("stopped", null, ["用户手动停止", "昨天"]);
+
+let tab = "all", openId = null, limit = 12;
+const on = (id) => roles.filter((r) => r.vps === id);
+const free = (v) => Math.max(0, v.cap - on(v.id).length);
+const slotClass = (p) => ({ running: "running", backoff: "backoff", starting: "starting" }[p] || "moving");
+const label = (r) => PHASE[r.phase][0];
+const stamp = (r) => `<span class="stamp stamp-${PHASE[r.phase][1]}">${label(r)}</span>`;
+
+function drawFleet() {
+  $("#fleet").innerHTML = vps.map((v) => {
+    const list = on(v.id), pct = Math.min(100, Math.round(v.load[1] / v.cores * 100)), high = v.load[1] >= v.cores;
+    return `<article class="vps">
+      <div>
+        <button class="vps-name" data-act="only" data-v="${v.id}" title="只看这台上的角色">${v.id}</button>
+        <div class="vps-state"><i class="dot ${v.open ? "" : "is-paused"}"></i>${v.open ? "在线" : "在线，暂停接新"}</div>
+        <div class="vps-meta">${v.seen} 秒前上报<br>版本 ${v.ver}</div>
+      </div>
+      <div>
+        <div class="slots">${list.map((r) => `<button class="slot slot-${slotClass(r.phase)}" data-act="open" data-r="${r.id}" title="${esc(r.name)}：${label(r)}" aria-label="${esc(r.name)}：${label(r)}"></button>`).join("")}${`<i class="slot slot-free"></i>`.repeat(free(v))}</div>
+        <div class="slot-caption num">已用 <b>${list.length}</b> / ${v.cap}，剩 ${free(v)} 个空位</div>
+      <div class="vps-actions">
+        <button class="btn ${v.open ? "" : "btn-go"}" data-act="toggle" data-v="${v.id}">${v.open ? "暂停接新" : "恢复接新"}</button>
+        <button class="btn" data-act="cap" data-v="${v.id}">改上限</button>
+        <button class="btn btn-warn" data-act="drain" data-v="${v.id}" ${list.length ? "" : "disabled"}>清空这台</button>
+      </div>
+      </div>
+      <div class="load"><div>平均负载，${v.cores} 核</div>
+        <div class="gauge-track"><i class="${high ? "is-high" : ""}" style="width:${pct}%"></i></div>
+        <dl class="load-nums num">${["1 分钟", "5 分钟", "15 分钟"].map((t, i) => `<div><dt>${t}</dt><dd>${v.load[i].toFixed(2)}</dd></div>`).join("")}</dl>
+        ${high ? `<div class="load-high">负载已超过核数，建议暂停接新或换走几个角色</div>` : ""}</div>
+    </article>`;
+  }).join("");
+}
+function drawRoles() {
+  $("#tabs").innerHTML = TABS.map(([id, name, test]) => {
+    const n = roles.filter(test).length;
+    return `<button class="tab ${id === "error" && n ? "is-bad" : ""}" data-act="tab" data-t="${id}" aria-pressed="${tab === id}">${name}<b>${n}</b></button>`;
+  }).join("");
+  const q = $("#q").value.trim().toLowerCase(), at = $("#vps-filter").value, test = TABS.find((t) => t[0] === tab)[2];
+  const list = roles.filter((r) => test(r) && (!at || r.vps === at) && (!q || `${r.name} ${r.user.name} ${r.user.mail} #${r.user.id}`.toLowerCase().includes(q)));
+  const order = { error: 0, backoff: 1, queued: 2, migrating: 2, stopping: 2, starting: 2 };
+  list.sort((a, b) => (order[a.phase] ?? 5) - (order[b.phase] ?? 5) || a.id - b.id);
+  $("#table").innerHTML = list.length ? `<table>
+    <thead><tr><th>角色</th><th>状态</th><th>服务器</th><th>用户</th><th>地图</th><th>最近状态</th></tr></thead>
+    <tbody>${list.slice(0, limit).map((r) => `<tr data-act="open" data-r="${r.id}" class="${openId === r.id ? "is-open" : ""}">
+      <td><button class="role-name">${esc(r.name)}</button><div class="sub">Lv.${r.lv} / ${r.job}</div></td>
+      <td>${stamp(r)}${r.why ? `<div class="why">${esc(r.why[0])}${r.phase === "backoff" ? `，${esc(r.why[1])}` : ""}</div>` : ""}</td>
+      <td data-label="服务器">${r.vps || "未分配"}</td>
+      <td data-label="用户">${esc(r.user.name)} <span class="sub">#${r.user.id}</span></td>
+      <td data-label="地图">${r.map}</td>
+      <td data-label="最近状态" class="num">${r.phase === "running" ? `${r.age} 分钟前` : r.phase === "backoff" ? "18 分钟前" : "较旧"}</td>
+    </tr>`).join("")}</tbody></table>${list.length > limit ? `<button class="more" data-act="more">再显示 ${Math.min(20, list.length - limit)} 个（共 ${list.length} 个）</button>` : ""}`
+    : `<div class="empty">没有符合条件的角色。<button class="link" data-act="clear">清除筛选</button></div>`;
+}
+function drawDrawer() {
+  const box = $("#drawer"), r = roles[openId];
+  box.classList.toggle("is-open", !!r);
+  if (!r) return;
+  const u = r.user, live = ["running", "backoff", "starting"].includes(r.phase), moving = ["stopping", "migrating", "queued"].includes(r.phase);
+  const mates = roles.filter((x) => x.user === u && x !== r), used = roles.filter((x) => x.user === u && x.vps).length;
+  const acts = r.phase === "disabled" ? `<button class="btn btn-go" data-act="enable">解除停用</button>`
+    : live ? `<button class="btn" data-act="sync" ${r.phase === "running" ? "" : "disabled"}>重载配置</button><button class="btn" data-act="move">换服务器</button><button class="btn btn-warn" data-act="stop">停止</button><button class="btn btn-warn" data-act="disable">停用</button>`
+    : moving ? `<button class="btn" disabled>${label(r)}…</button>`
+    : `<button class="btn btn-go" data-act="start" ${u.expired ? "disabled" : ""}>启动</button><button class="btn btn-warn" data-act="disable">停用</button>`;
+  box.innerHTML = `<div class="drawer-head"><div><h2>${esc(r.name)}</h2><div class="sub">Lv.${r.lv} / ${r.job}，二转 V6-Eden</div></div><button class="btn" data-act="close">关闭</button></div>
+  <div class="drawer-body">
+    <section>${stamp(r)} <span class="sub">${r.vps ? "在 " + r.vps + " 上" : "未分配服务器"}</span>
+      ${r.why ? `<div class="note ${["error", "disabled"].includes(r.phase) ? "is-bad" : ""}" style="margin-top:11px"><b>${esc(r.why[0])}</b>${esc(r.why[1])}${r.why[2] ? `<br>${esc(r.why[2])}` : ""}</div>` : ""}
+      <div class="actions">${acts}</div>
+      ${u.expired && !live ? `<p class="sub" style="margin:9px 0 0">离线挂机已到期，续费后才能启动。</p>` : ""}
+    </section>
+    <section><h3>角色状态</h3><dl class="num">
+      <dt>位置</dt><dd>${r.map} (${r.x}, ${r.y})</dd><dt>HP / SP</dt><dd>${fmt(r.hp)} / ${fmt(r.hpMax)}，${r.sp} / ${r.spMax}</dd>
+      <dt>负重</dt><dd>${r.weight}%</dd><dt>Zeny</dt><dd>${fmt(r.zeny)}</dd></dl></section>
+    <section><h3>本次挂机，已 ${r.hours} 小时</h3><dl class="num"><dt>击杀</dt><dd>${fmt(r.kills)}</dd><dt>获得道具</dt><dd>${fmt(r.items)} 件</dd><dt>Zeny 变化</dt><dd>+${fmt(r.gain)}</dd><dt>死亡</dt><dd>${r.deaths} 次</dd></dl></section>
+    <section><h3>最近死亡</h3><ul class="plain">${r.deaths ? Array.from({ length: r.deaths }, (_, i) => `<li><span>${r.map}，被${mobs[(r.id + i) % 5]}击杀</span><span class="sub">${3 + i * 7} 小时前</span></li>`).join("") : `<li class="sub">本次挂机没有死亡。</li>`}</ul></section>
+    <section><h3>用户</h3><dl>
+      <dt>账号</dt><dd>${esc(u.name)} #${u.id}<br><button class="link" data-act="user">查看账号与权益</button></dd><dt>邮箱</dt><dd>${u.mail}</dd>
+      <dt>离线挂机</dt><dd>${u.expired ? "已于 " + u.until + " 到期" : u.until + " 到期"}</dd><dt>实例额度</dt><dd class="num">已用 ${used} / ${u.quota}</dd>
+      <dt>游戏账号</dt><dd>${r.shown ? r.acct : r.acct.slice(0, 2) + "****" + r.acct.slice(-2)} ${r.shown ? "" : `<button class="link" data-act="reveal">显示</button>`}</dd></dl></section>
+    ${mates.length ? `<section><h3>这个用户的其他角色</h3><ul class="plain">${mates.map((m) => `<li><button class="link" data-act="open" data-r="${m.id}">${esc(m.name)}</button>${stamp(m)}</li>`).join("")}</ul></section>` : ""}
+  </div>`;
+}
+function draw() { drawFleet(); drawRoles(); drawDrawer(); }
+
+let toastTimer;
+function toast(text) { const t = $("#toast"); t.textContent = text; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 4200); }
+function ask(html, ok) {
+  const d = $("#dialog");
+  d.innerHTML = `<form class="dlg" method="dialog">${html}</form>`;
+  d.querySelector("form").onsubmit = (e) => { if (e.submitter?.value === "ok") ok(new FormData(e.target)); };
+  d.showModal();
+}
+const foot = (text, cls = "btn-main") => `<div class="dlg-foot"><button class="btn" value="no" formnovalidate>取消</button><button class="btn ${cls}" value="ok">${text}</button></div>`;
+const later = (ms, fn) => setTimeout(() => { fn(); draw(); }, ms);
+
+function stopRole(r, end, why) { r.phase = "stopping"; r.why = null; later(2200, () => { r.phase = end; r.vps = null; r.why = why; }); }
+function placeRole(r, target) {
+  const v = target || vps.filter((x) => x.open && free(x)).sort((a, b) => free(b) - free(a))[0];
+  r.why = null;
+  if (!v) { r.phase = "queued"; r.vps = null; r.why = ["没有空位，正在排队", "有空位后会自动启动"]; return; }
+  r.vps = v.id; r.phase = "starting"; later(2000, () => { r.phase = "running"; });
+}
+function moveRole(r, target) { r.phase = "migrating"; r.why = null; later(1800, () => { r.vps = null; placeRole(r, target); }); }
+
+const acts = {
+  refresh: () => toast("已刷新。"),
+  tab: (el) => { tab = el.dataset.t; limit = 12; },
+  more: () => { limit += 20; },
+  clear: () => { tab = "all"; $("#q").value = ""; $("#vps-filter").value = ""; },
+  only: (el) => { $("#vps-filter").value = el.dataset.v; tab = "all"; $("#roles-title").scrollIntoView({ behavior: "smooth" }); },
+  open: (el) => { openId = Number(el.dataset.r); },
+  close: () => { openId = null; },
+  user: () => toast("会跳到管理员后台里这个用户的权益页面。"),
+  reveal: () => { roles[openId].shown = true; toast("已显示游戏账号，这次查看会记入审计日志。"); },
+  sync: () => toast("已通知重载配置，约 1 分钟内生效。"),
+  start: () => { placeRole(roles[openId]); toast("正在启动，约 1 分钟内生效。"); },
+  enable: () => { const r = roles[openId]; r.phase = "stopped"; r.why = ["已解除停用", "用户或管理员可以重新启动"]; toast("已解除停用。"); },
+  toggle: (el) => { const v = vps.find((x) => x.id === el.dataset.v); v.open = !v.open; toast(v.open ? `${v.id} 已恢复接新。` : `${v.id} 已暂停接新，正在挂机的角色不受影响。`); },
+  stop: () => { const r = roles[openId]; ask(`<h2>停止「${esc(r.name)}」？</h2><p>角色会下线。用户之后可以自己重新启动。</p>${foot("停止", "btn-warn")}`, () => { stopRole(r, "stopped", ["管理员停止", "刚刚"]); toast("正在停止，约 1 分钟内生效。"); draw(); }); },
+  disable: () => { const r = roles[openId]; ask(`<h2>停用「${esc(r.name)}」？</h2><p>角色会下线，用户不能启动，也不能删除后重新添加，直到你解除停用。只影响这一个角色，不影响该用户的其他角色。</p><label class="field">停用原因（用户能看到）<textarea name="why" rows="3" maxlength="200" required></textarea></label>${foot("停用", "btn-warn")}`, (f) => { const why = ["停用原因：" + f.get("why"), "刚刚由你停用，用户能看到这条原因"]; if (r.vps) stopRole(r, "disabled", why); else { r.phase = "disabled"; r.why = why; } toast("已停用。"); draw(); }); },
+  move: () => { const r = roles[openId], to = vps.filter((v) => v.id !== r.vps); ask(`<h2>把「${esc(r.name)}」换到哪台？</h2><label class="field">目标服务器<select name="to">${to.map((v) => `<option value="${v.id}" ${free(v) && v.open ? "" : "disabled"}>${v.id}，剩 ${free(v)} 个空位${v.open ? "" : "，暂停接新"}</option>`).join("")}</select></label><p class="sub">会先在 ${r.vps} 下线，确认退出后再到新服务器登录。登录 IP 会改变，本次挂机统计会重新计算。</p>${foot("换服务器")}`, (f) => { moveRole(r, vps.find((v) => v.id === f.get("to"))); toast("正在换服务器。"); draw(); }); },
+  cap: (el) => { const v = vps.find((x) => x.id === el.dataset.v), n = on(v.id).length; ask(`<h2>修改 ${v.id} 的上限</h2><label class="field">最多同时挂机的角色数<input name="cap" type="number" min="1" max="100" value="${v.cap}" required></label><p class="sub">现在有 ${n} 个角色在这台上。改得比 ${n} 小也不会踢掉它们，只是不再接新的。</p>${foot("保存上限")}`, (f) => { v.cap = Number(f.get("cap")); toast(`${v.id} 的上限已改为 ${v.cap}。`); draw(); }); },
+  drain: (el) => {
+    const v = vps.find((x) => x.id === el.dataset.v), list = on(v.id), others = vps.filter((x) => x !== v && x.open), room = others.reduce((s, x) => s + free(x), 0), short = list.length - room;
+    ask(`<h2>清空 ${v.id}？</h2><p>这台会暂停接新，上面的 ${list.length} 个角色会陆续换到${others.length ? " " + others.map((x) => x.id).join("、") : "其他服务器"}。每个角色都会重新登录一次，登录 IP 会改变。</p>
+      <div class="note ${short > 0 ? "is-bad" : ""}"><b>${short > 0 ? `空位不够，有 ${short} 个角色要排队` : "空位足够"}</b>其他服务器共有 ${room} 个空位。${short > 0 ? "可以先恢复别的服务器接新，或调高上限。" : ""}</div>${foot("清空 " + v.id, "btn-warn")}`,
+      () => { v.open = false; list.forEach((r, i) => later(i * 160, () => { if (r.vps === v.id) moveRole(r); })); toast(`正在清空 ${v.id}，可以离开这个页面。`); draw(); });
+  },
+};
+document.addEventListener("click", (e) => { const el = e.target.closest("[data-act]"); if (el && acts[el.dataset.act]) { acts[el.dataset.act](el); draw(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && openId !== null && !$("#dialog").open) { openId = null; draw(); } });
+$("#q").addEventListener("input", drawRoles);
+$("#vps-filter").innerHTML = `<option value="">全部服务器</option>` + vps.map((v) => `<option>${v.id}</option>`).join("");
+$("#vps-filter").addEventListener("change", drawRoles);
+draw();
+</script>
+</body>
+</html>
