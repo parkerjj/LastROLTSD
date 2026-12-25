@@ -121,7 +121,7 @@
 
 | `state` | 显示 | 条件 |
 | --- | --- | --- |
-| `stopping` | 停止中 | 已分配 VPS 且 `desired=stopped` |
+| `stopping` | 停止中 | 已分配 VPS 且 `desired=stopped`；或有停用记录但还没停完（停用第二步中断） |
 | `disabled` | 已停用 | 该角色有停用记录 |
 | `migrating` | 迁移中 | `desired=running` 且 `migrating_since` 非空 |
 | `queued` | 排队中 | `desired=running` 且未分配 VPS |
@@ -132,7 +132,7 @@
 | `stopped` | 已停止 | 其余 |
 
 - 筛选标签：全部、需要处理、运行中、等待重连、排队或切换中（`queued`/`starting`/`stopping`/`migrating`）、已停止、已停用，均带数量。
-- 排序：需要处理 → 等待重连 → 排队或切换中 → 其余；同组内按最近更新时间倒序。
+- 排序：需要处理 → 等待重连 → 排队或切换中 → 运行中 → 已停止与已停用。前两组按失败时间倒序；其余不在 VPS 上的按最近更新时间倒序，在 VPS 上的按角色名（它们每分钟都被租约刷新，按时间排行会来回跳）。
 - 搜索在浏览器内完成，匹配角色名、用户昵称、邮箱、用户编号。
 - 接口最多返回 1000 个角色，超出时优先保留未停止的，并返回 `truncated=true`，页面提示“只显示最近的 1000 个”。
 - “最近状态”显示状态快照的时间；`running` 且超过 12 分钟没更新时标“数据较旧”（与用户面板口径一致）。
@@ -173,7 +173,7 @@
 1. 管理员操作时，在锁定用户行的事务里条件更新：仅当 `desired=running`、仍分配在预期的 VPS 上且尚未迁移，才设置 `migrating_since`（换服务器时同时设置 `move_target`）。
 2. 租约响应中，`migrating_since` 非空的角色对 agent 返回 `desired: "stopped"`；数据库中的 `desired` 保持 `running`。
 3. agent 按现有逻辑优雅停止并上报 `stopped`。等待重连的角色没有进程，agent 会直接上报。
-4. 现有上报处理发现数据库仍是 `desired=running`，便释放归属并重新调度。调度先尝试 `move_target`，不可用时按现有规则选择其他 VPS，最后才考虑原 VPS（R13）；都没有空位就排队。清空时原 VPS 已暂停接新，不会被选中。
+4. 现有上报处理发现数据库仍是 `desired=running`，便释放归属并重新调度。调度先尝试 `move_target`，不可用时按现有规则选择其他 VPS，最后才考虑原 VPS（R13），这时即使原 VPS 已暂停接新也允许回去；都没有空位就排队。换服务器前检查空位时，要减去正在换往目标的角色。清空时原 VPS 已暂停接新，不会被选中。
 5. 释放归属时清除 `migrating_since`；重新分配、启动或停止时清除 `move_target`。
 
 约束：

@@ -167,6 +167,16 @@ describe('换服务器', () => {
     expect(repo.audits).toEqual([]);
   });
 
+  it('空位要减去正在换往目标的角色', async () => {
+    const { actions, service, repo, add, id } = await running();
+    const second = await add(1000005);
+    await service.start(String(USER), second);
+    repo.agents.set(AGENT_B, agentRow(AGENT_B, { reserved: 4 }));
+    await actions.move(actor, id, AGENT_B);
+    await expect(actions.move(actor, second, AGENT_B)).rejects.toMatchObject(conflict);
+    expect(repo.hosted.get(second)!.migratingSince).toBeNull();
+  });
+
   it('同一台、原服务器失联、角色没在运行时拒绝；目标不存在是 404', async () => {
     const { actions, repo, id, ack } = await running();
     repo.agents.set(AGENT_B, agentRow(AGENT_B));

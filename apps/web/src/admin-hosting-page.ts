@@ -120,7 +120,8 @@ export function mountAdminHostingPage(root: HTMLElement, deps: AdminHostingDeps 
       ?? key.host.querySelector<HTMLButtonElement>('[data-act="close"]');
     // 请求期间按钮是禁用的，不能聚焦：记下来，等它恢复可用后再聚焦。
     wantedFocus = target?.disabled ? key : null;
-    target?.focus();
+    // 默认的 focus() 会把页面滚回这个按钮，自动刷新时会打断正在往下看的人。
+    target?.focus({ preventScroll: true });
   }
 
   function paint(host: HTMLElement, html: string): void {

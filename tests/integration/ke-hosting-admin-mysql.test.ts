@@ -178,8 +178,31 @@ describe.skipIf(!runMysqlTests)('托管管理后台 × MySQL（迁移 034）', (
       const overview = await reads.overview();
       expect(overview.truncated).toBe(true);
       expect(overview.instances).toHaveLength(1000);
-      expect(overview.instances.map((item) => item.id)).toContain(running);
+      expect(overview.instances.slice(0, 3).map((item) => item.id)).toEqual([running, uuid(1000), uuid(999)]);
       expect(overview.instances.map((item) => item.id)).not.toContain(uuid(1));
+    });
+  }, 120_000);
+
+  it('换服务器：空位减去正在换过去的；目标满了就回到已暂停接新的原服务器，计数正确', async () => {
+    await withAuthTestDatabase(async ({ database }) => {
+      const { repository, service, actions, add, now } = stack(database);
+      const admin = { id: await insertUser(database, 'root'), requestId: 'req-1' };
+      const alice = await insertUser(database, 'alice');
+      await insertAgent(database, AGENT_A, now);
+      const first = await add(alice, 1000001);
+      const second = await add(alice, 1000002);
+      for (const id of [first, second]) await service.start(String(alice), id);
+      await insertAgent(database, AGENT_B, now);
+      await actions.updateAgent(admin, AGENT_A, { accepting: false });
+      await actions.updateAgent(admin, AGENT_B, { maxInstances: 1 });
+      await actions.move(admin, first, AGENT_B);
+      await expect(actions.move(admin, second, AGENT_B)).rejects.toMatchObject({ code: 'KE_HOSTED_CONFLICT' });
+
+      await database.run('UPDATE ke_agents SET max_instances = 0 WHERE agent_id = ?', [AGENT_B]);
+      await service.report((await repository.findAgent(AGENT_A))!, first, { epoch: 1, phase: 'stopped', retryAt: null });
+      expect(await rowOf(database, first)).toMatchObject({ desired: 'running', assigned_agent: AGENT_A, epoch: 2, migrating_since: null, move_target: null });
+      expect(await repository.findAgent(AGENT_A)).toMatchObject({ accepting: false, reserved: 2 });
+      expect(await repository.findAgent(AGENT_B)).toMatchObject({ reserved: 0 });
     });
   }, 120_000);
 

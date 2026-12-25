@@ -58,9 +58,12 @@ export function makeFakeHostedRepository(): FakeHostedRepository {
       if (agent) agent.reserved = count;
       return count;
     },
-    async reserveAgentSlot(agentId) {
+    async countMovingTo(agentId) {
+      return [...hosted.values()].filter((row) => row.moveTarget === agentId).length;
+    },
+    async reserveAgentSlot(agentId, evenIfPaused = false) {
       const agent = agents.get(agentId);
-      if (!agent || agent.status !== 'online' || !agent.accepting || agent.reserved >= agent.maxInstances) return false;
+      if (!agent || agent.status !== 'online' || !(agent.accepting || evenIfPaused) || agent.reserved >= agent.maxInstances) return false;
       agent.reserved += 1;
       return true;
     },

@@ -85,7 +85,7 @@ agent（请求签名，直连 `origin.ltsd.ro`）：头 `x-ke-agent` / `x-ke-ts`
 - **停用**：记在 `ke_hosted_blocks`，按 `(nid, aid, cid)` 生效，换绑到其他账号也绕不过。停用期间不能登记、启动、删除，用户能看到原因。
   停掉运行中的记录是第二步；中断时，租约对账、launch 与 Cron 的资格检查会补停。
 - **换服务器与清空**：只设 `migrating_since`（指定目标时加 `move_target`），等原 VPS 回执 `stopped` 后才分配新的，保证不双开。
-  原 VPS 失联时不能换也不能清空，只能等它恢复或由故障转移处理。没有空位就排队，最后才考虑原来那台。
+  原 VPS 失联时不能换也不能清空，只能等它恢复或由故障转移处理。最后才考虑原来那台（指定了目标时，原来那台暂停接新也能回去；清空则不回去），都没有空位就排队。
 - **同角色跨账号**：启动与 launch 都检查其他账号名下是否还有未释放的同一角色，有则返回 `KE_HOSTED_CHARACTER_BUSY` / `KE_CHARACTER_IN_USE`。
 - **失败原因**：agent 在 `report` 与 `lease` 的 `reason` 里上报，存 `last_error*`，只在等待重连与需要处理时显示；旧版 agent 不带，显示“暂无原因”。
 - **平均负载**：`lease` 的 `capacity.load_avg`（1/5/15 分钟）与 `capacity.cpu_cores`；旧版 agent 不带，显示“暂无”。

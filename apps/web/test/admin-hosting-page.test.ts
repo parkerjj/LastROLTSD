@@ -138,8 +138,15 @@ describe("读取与自动刷新", () => {
     await page.open("r1");
     const stop = () => page.q('#hst-drawer [data-act="stop"]');
     stop().focus();
+    const focus = vi.spyOn(page.document.defaultView!.HTMLElement.prototype, "focus");
+    const before = stop();
+    page.server.overview = overviewOf(LIST.map((item) => ({ ...item, char_name: `${item.char_name}改` })), AGENTS);
     await page.poll();
+    expect(stop()).not.toBe(before);
     expect(page.document.activeElement).toBe(stop());
+    // 默认的 focus() 会把页面滚回这个按钮，打断正在往下看的人。
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+    focus.mockRestore();
     await page.act("disable");
     page.fill("#hst-dialog textarea", "写到一半");
     await page.poll();

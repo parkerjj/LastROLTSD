@@ -788,9 +788,22 @@ describe('换服务器（等旧进程退出后再分配）', () => {
     expect(repo.hosted.get(id)!.assignedAgent).toBe(expected);
   });
 
+  it('指定了目标、其他都满时，原服务器暂停接新也能回去，不让角色下线排队；清空则不回去', async () => {
+    const moved = await migrating({ b: FULL, c: FULL });
+    moved.agentA.accepting = false;
+    await moved.service.report(moved.agentA, moved.id, stopped);
+    expect(moved.repo.hosted.get(moved.id)).toMatchObject({ assignedAgent: AGENT_A, migratingSince: null, moveTarget: null });
+
+    const drained = await migrating({ b: FULL, c: FULL });
+    drained.agentA.accepting = false;
+    drained.repo.hosted.get(drained.id)!.moveTarget = null;
+    await drained.service.report(drained.agentA, drained.id, stopped);
+    expect(drained.repo.hosted.get(drained.id)).toMatchObject({ assignedAgent: null, phase: 'queued' });
+  });
+
   it('都没有空位时排队，之后仍优先去原定目标', async () => {
     const { service, repo, id, agentA } = await migrating({ b: FULL, c: FULL });
-    agentA.accepting = false;
+    agentA.maxInstances = 0;
     await service.report(agentA, id, stopped);
     expect(repo.hosted.get(id)).toMatchObject({ desired: 'running', assignedAgent: null, phase: 'queued', moveTarget: AGENT_B });
     repo.agents.get(AGENT_B)!.reserved = 4;

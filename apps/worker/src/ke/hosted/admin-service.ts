@@ -145,7 +145,7 @@ export function createHostingAdminActions(
         if (source === undefined || !agentOnline(source, timestamp)) throw conflict('原服务器失联，等不到退出确认。请等它恢复，或由故障转移自动处理');
         if (!agentOnline(target, timestamp)) throw conflict('目标服务器失联，请换一台');
         if (!target.accepting || target.status !== 'online') throw conflict('目标服务器已暂停接新，请换一台');
-        if (target.reserved >= target.maxInstances) throw conflict('目标服务器已没有空位，请换一台');
+        if (target.reserved + await tx.countMovingTo(targetAgentId) >= target.maxInstances) throw conflict('目标服务器已没有空位，请换一台');
         await tx.audit(entry(actor, 'ke_hosted_move', userId, { ...character(row), from, to: targetAgentId }));
         if (!await tx.markMigrating(instanceId, from, targetAgentId, timestamp)) throw conflict('角色状态刚刚变化，请刷新后再试');
         return { notify: [from] };

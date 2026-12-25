@@ -56,7 +56,9 @@ export interface HostingDetail {
 export function hostedState(
   row: Pick<HostedRow, 'desired' | 'phase' | 'assignedAgent' | 'migratingSince' | 'stopReason'> & { disabledReason: string | null },
 ): HostedState {
-  if (row.desired === 'stopped' && row.assignedAgent !== null) return 'stopping';
+  const exited = row.desired === 'stopped' && row.assignedAgent === null;
+  // 停用分两步：第二步中断时记录仍是 running，旧进程退出前都不能显示成已停用。
+  if (!exited && (row.desired === 'stopped' || row.disabledReason !== null)) return 'stopping';
   if (row.disabledReason !== null) return 'disabled';
   if (row.desired === 'running') {
     if (row.migratingSince !== null) return 'migrating';
@@ -80,13 +82,16 @@ export function maskAccount(account: string): string {
 }
 
 const GROUP: Record<HostedState, number> = {
-  error: 0, backoff: 1, queued: 2, starting: 2, stopping: 2, migrating: 2, running: 3, stopped: 3, disabled: 3,
+  error: 0, backoff: 1, queued: 2, starting: 2, stopping: 2, migrating: 2, running: 3, stopped: 4, disabled: 4,
 };
 
-/** 不用 updated_at：运行中的角色每分钟都被租约刷新，页面自动刷新时行会来回跳。 */
+/**
+ * 入参须已按最近更新倒序（见 overview 的 SQL）：不在 VPS 上的角色保持这个顺序，刚停止的在前。
+ * 在 VPS 上的改按角色名：它们每分钟都被租约刷新，按更新时间排会让行在自动刷新时来回跳。
+ */
 export function compareInstances(a: InstanceView, b: InstanceView): number {
   return GROUP[a.state] - GROUP[b.state]
     || (b.reason_at ?? 0) - (a.reason_at ?? 0)
-    || (a.char_name < b.char_name ? -1 : a.char_name > b.char_name ? 1 : 0)
-    || (a.id < b.id ? -1 : 1);
+    || Number(a.agent_id !== null) - Number(b.agent_id !== null)
+    || (a.agent_id === null ? 0 : a.char_name < b.char_name ? -1 : a.char_name > b.char_name ? 1 : a.id < b.id ? -1 : 1);
 }

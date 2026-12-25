@@ -123,8 +123,10 @@ export interface HostedTx {
   patchAgent(agentId: string, patch: AgentPatch, now: number): Promise<void>;
   /** 服务端自己计算已预留名额：agent 上报的数字只用于告警，不能反过来改计数。 */
   recomputeReserved(agentId: string, now: number): Promise<number>;
-  /** 条件抢占名额；false 表示满了/不在线。 */
-  reserveAgentSlot(agentId: string): Promise<boolean>;
+  /** 条件抢占名额；false 表示满了/不在线/暂停接新（evenIfPaused 时忽略暂停接新）。 */
+  reserveAgentSlot(agentId: string, evenIfPaused?: boolean): Promise<boolean>;
+  /** 正在换往这台、尚未到达的角色数量。 */
+  countMovingTo(agentId: string): Promise<number>;
   insertNonce(agentId: string, nonce: string, now: number): Promise<boolean>;
 
   readUserVersions(userId: number): Promise<{ credentialVersion: number; authVersion: number } | null>;
@@ -311,12 +313,17 @@ function hostedTxFor(db: MysqlDatabase): HostedTx {
       return total;
     },
 
-    async reserveAgentSlot(agentId) {
+    async reserveAgentSlot(agentId, evenIfPaused = false) {
       const result = await db.run(
-        "UPDATE ke_agents SET reserved = reserved + 1 WHERE agent_id = ? AND status = 'online' AND accepting = 1 AND reserved < max_instances",
-        [agentId],
+        "UPDATE ke_agents SET reserved = reserved + 1 WHERE agent_id = ? AND status = 'online' AND (accepting = 1 OR ?) AND reserved < max_instances",
+        [agentId, evenIfPaused ? 1 : 0],
       );
       return result.affectedRows === 1;
+    },
+
+    async countMovingTo(agentId) {
+      const row = await db.first<MysqlRow>('SELECT COUNT(*) AS n FROM ke_hosted_instances WHERE move_target = ?', [agentId]);
+      return asNumber(row?.n);
     },
 
     async insertNonce(agentId, nonce, now) {

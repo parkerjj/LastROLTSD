@@ -183,9 +183,14 @@ export function createHostedService(
   log: (event: string, detail: Record<string, unknown>) => void = () => {},
 ): HostedService {
   async function schedule(tx: HostedTx, row: HostedRow, timestamp: number, avoid: string | null = null): Promise<string | null> {
-    const agents = await tx.listAgents();
-    for (const candidate of orderForMove(rankAgents(agents.map(toSchedulable), timestamp, AGENT_LEASE_MS), row.moveTarget, avoid)) {
-      if (!await tx.reserveAgentSlot(candidate.agentId)) continue;
+    const agents = (await tx.listAgents()).map(toSchedulable);
+    const candidates = orderForMove(rankAgents(agents, timestamp, AGENT_LEASE_MS), row.moveTarget, avoid);
+    // R13：指定了目标的换服务器，其他都满时允许回到已暂停接新的原服务器，不让角色因此下线；清空没有指定目标，不回去。
+    const returning = row.moveTarget === null ? null : avoid;
+    const paused = agents.filter((agent) => agent.agentId === returning && !agent.accepting).map((agent) => ({ ...agent, accepting: true }));
+    candidates.push(...rankAgents(paused, timestamp, AGENT_LEASE_MS));
+    for (const candidate of candidates) {
+      if (!await tx.reserveAgentSlot(candidate.agentId, candidate.agentId === returning)) continue;
       if (await tx.assign(row.instanceId, candidate.agentId, timestamp)) return candidate.agentId;
       await tx.recomputeReserved(candidate.agentId, timestamp);
       return null;
