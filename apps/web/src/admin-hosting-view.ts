@@ -42,6 +42,7 @@ const REASONS = new Map<string, string>([
   ["net_error", "连不上游戏服务器"],
   ["unknown_disconnect", "连接中断，原因未知"],
   ["start_timeout", "启动超时"],
+  ["stopped", "程序自行退出"],
   ["trap", "程序崩溃"],
   ["internal", "程序崩溃"],
   ["cache_invalid", "服务器上的程序文件或启动数据异常"],

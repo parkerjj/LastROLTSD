@@ -105,7 +105,7 @@ describe("失败原因", () => {
     ["credential_error", "游戏账号或密码不正确，或游戏账号下没有这个角色"], ["character_bound", "角色已绑定到其他账号"], ["profile_missing", "网站上没有这个角色的挂机配置"],
     ["kicked_elsewhere", "账号在别处登录"], ["busy", "游戏服务器认为角色仍在线"], ["ltsd_taken_over", "用户自己开着 KE"], ["character_in_use", "用户自己开着 KE"],
     ["quota_wait", "账号的实例额度已满"], ["ltsd_unreachable", "暂时无法从网站取得启动许可"], ["launch_rejected", "暂时无法从网站取得启动许可"],
-    ["server_closed", "游戏服务器关闭了连接"], ["net_error", "连不上游戏服务器"], ["unknown_disconnect", "连接中断，原因未知"], ["start_timeout", "启动超时"],
+    ["server_closed", "游戏服务器关闭了连接"], ["net_error", "连不上游戏服务器"], ["unknown_disconnect", "连接中断，原因未知"], ["start_timeout", "启动超时"], ["stopped", "程序自行退出"],
     ["trap", "程序崩溃"], ["internal", "程序崩溃"], ["cache_invalid", "服务器上的程序文件或启动数据异常"], ["launch_invalid", "服务器上的程序文件或启动数据异常"],
     ["auth_failed", "网站授权失败"], ["token_expired", "网站授权失败"], ["clock_skew", "网站授权失败"], ["some_code", "未知原因（some_code）"], ["constructor", "未知原因（constructor）"], [null, "暂无原因"],
   ])("%s → %s", (reason, expected) => expect(reasonText(reason)).toBe(expected));
