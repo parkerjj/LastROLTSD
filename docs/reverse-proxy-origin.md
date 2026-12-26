@@ -105,6 +105,19 @@ proxy cutover. Enable it only after installing a maintained GeoIP database
 and configuring all Nginx GeoIP fields as server-derived values. Do not
 synthesize them from the VPS's own Cloudflare location or trust visitor headers.
 
+## 价格历史接口限速
+
+`/api/v1/market/items/:id/history` 在 VPS 的 Nginx 上按来源限速：前 30 个请求不等待，之后按 100 次/分钟排队放行。
+它不拒绝批量抓取，只让抓取变慢；其他路径不受影响。
+
+- 配置：`/etc/nginx/conf.d/ltsd-history-limit.conf`（来源与路径的 `map`、`limit_req_zone`），以及 `sites-available/ltsd.ro`
+  里的 `limit_req zone=ltsd_history burst=200 delay=30;`。IPv6 按 `/64` 合并计数。
+- 依据（2026-12-11 至 12-26 的访问日志）：正常来源最快 46 次/分钟，按此参数回放没有一个被放慢。当时的批量抓取者并发约 15、
+  客户端超时约 15 秒，每个请求排队约 9 秒仍能成功；速率再低会超时重试，反而增加请求。
+- 只有排队超过 200 个时才返回 429。排队记录是 info 级，不写入 `ltsd-error.log`。
+- 直接访问 `origin.ltsd.ro` 不经过这层限速。
+- 撤销：删除上述 `limit_req` 三行与 conf.d 文件，`nginx -t` 通过后 `systemctl reload nginx`。
+
 ## Before DNS cutover
 
 Test via `curl --resolve ltsd.ro:443:206.237.9.56 https://ltsd.ro/`.
