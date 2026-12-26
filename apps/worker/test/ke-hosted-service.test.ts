@@ -494,6 +494,32 @@ describe('租约对账与资格收敛（I1/I6）', () => {
     expect(repo.hosted.get(b.id)?.desired).toBe('running');
   });
 
+  it('名额够用的用户不逐个加锁复核；一旦超额、失去资格或角色被停用，只复核有问题的用户', async () => {
+    const { service, repo } = setup({ slots: 2 });
+    const mine = await create(service, 1);
+    const theirs = await create(service, 2, OTHER_USER);
+    await service.start(String(USER), mine.id);
+    await service.start(String(OTHER_USER), theirs.id);
+    const locked: number[] = [];
+    repo.ke.tx.lockUser = async (userId) => { locked.push(userId); };
+    const agent = repo.agents.get(AGENT_A)!;
+
+    await service.lease(agent, leaseInput);
+    expect((await service.tick()).enforced).toBe(0);
+    expect(locked).toEqual([]);
+
+    repo.blocks.set('3:2:2000002', { reason: '违规', blockedBy: null, createdAt: 1 });
+    await service.lease(agent, leaseInput);
+    expect(locked).toEqual([OTHER_USER]);
+    expect(repo.hosted.get(theirs.id)).toMatchObject({ desired: 'stopped', stopReason: 'disabled' });
+    expect(repo.hosted.get(mine.id)?.desired).toBe('running');
+
+    repo.ke.hostingModule.set(USER, 0);
+    expect((await service.tick()).enforced).toBe(1);
+    expect(locked).toEqual([OTHER_USER, USER]);
+    expect(repo.hosted.get(mine.id)).toMatchObject({ desired: 'stopped', stopReason: 'no-hosting-entitlement' });
+  });
+
   it('被围栏（down）的 agent 租约返回 fenced；声明清场后才能重新上线', async () => {
     const { service, repo } = setup();
     repo.agents.get(AGENT_A)!.status = 'down';

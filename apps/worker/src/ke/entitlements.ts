@@ -120,3 +120,40 @@ export async function queryHostingEntitlement(db: Pick<MysqlDatabase, 'all'>, us
     maxExpiresAt: Number(row.max_expires),
   })));
 }
+
+/** 一次查询同时给出授权权益与托管资格（口径与上面两个查询相同），供心跳这类两者都要用的高频路径使用。 */
+export async function queryEntitlementViews(
+  db: Pick<MysqlDatabase, 'all'>,
+  userId: number | string,
+  now: number,
+): Promise<{ entitlements: KeEntitlements; hosting: HostingEntitlementView }> {
+  const rows = (await db.all<MysqlRow>(
+    'SELECT resource, SUM(quantity) AS total, MAX(expires_at) AS max_expires FROM ke_entitlements WHERE user_id = ? AND starts_at <= ? AND expires_at > ? AND revoked_at IS NULL GROUP BY resource',
+    [userId, now, now],
+  )).map((row) => ({ resource: String(row.resource), total: Number(row.total), maxExpiresAt: Number(row.max_expires) }));
+  return { entitlements: foldEntitlements(rows), hosting: foldHostingEntitlement(rows) };
+}
+
+/** 批量版 queryHostingEntitlement：没有任何有效流水的用户不在结果里。 */
+export async function queryHostingEntitlements(
+  db: Pick<MysqlDatabase, 'all'>,
+  userIds: readonly number[],
+  now: number,
+): Promise<Map<number, HostingEntitlementView>> {
+  const rows = await db.all<MysqlRow>(
+    `SELECT user_id, resource, SUM(quantity) AS total, MAX(expires_at) AS max_expires
+     FROM ke_entitlements
+     WHERE user_id IN (${userIds.map(() => '?').join(', ')}) AND starts_at <= ? AND expires_at > ? AND revoked_at IS NULL
+       AND resource IN ('slots', 'module:core', 'module:hosting')
+     GROUP BY user_id, resource`,
+    [...userIds, now, now],
+  );
+  const byUser = new Map<number, HostingEntitlementRow[]>();
+  for (const row of rows) {
+    const userId = Number(row.user_id);
+    const list = byUser.get(userId) ?? [];
+    list.push({ resource: String(row.resource), total: Number(row.total), maxExpiresAt: Number(row.max_expires) });
+    byUser.set(userId, list);
+  }
+  return new Map([...byUser].map(([userId, list]) => [userId, foldHostingEntitlement(list)]));
+}

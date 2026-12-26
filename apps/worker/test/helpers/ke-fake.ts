@@ -133,6 +133,9 @@ export function makeFakeRepository(): FakeRepository {
       const hasHosting = (hostingModule.get(userId) ?? 0) >= 1;
       return { slots: base.slots, hasHosting, hasCore: base.modules.has('core'), hostingExpiresAt: hasHosting ? hostingExpiry.get(userId) ?? null : null };
     },
+    async readEntitlementViews(userId, now) {
+      return { entitlements: await tx.readEntitlements(userId, now), hosting: await tx.readHostingEntitlement(userId, now) };
+    },
     async listSameCharacter(userId, aid, cid, nid, excludeInstanceId) {
       return [...instances.values()]
         .filter((i) => i.user_id === userId && i.aid === aid && i.cid === cid && i.nid === nid && i.instance_id !== excludeInstanceId && (i.state === 'ACTIVE' || i.state === 'IDLE'))

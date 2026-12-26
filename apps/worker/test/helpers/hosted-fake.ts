@@ -172,6 +172,9 @@ export function makeFakeHostedRepository(): FakeHostedRepository {
       Object.assign(row, { phase, retryAt, lastReportAt: now });
       return true;
     },
+    async applyReports(reports, now) {
+      for (const report of reports) await tx.applyReport(report.id, report.epoch, report.phase, report.retryAt, now);
+    },
     async markMigrating(instanceId, fromAgentId, target, now) {
       const row = hosted.get(instanceId);
       if (!row || row.desired !== 'running' || row.assignedAgent !== fromAgentId || row.migratingSince !== null) return false;
@@ -238,6 +241,16 @@ export function makeFakeHostedRepository(): FakeHostedRepository {
       const hex = (bytes: Uint8Array) => [...bytes].join(',');
       const token = tokens.find((item) => hex(item.digest) === hex(digest) && item.revokedAt === null && item.expiresAt > now);
       return token ? { tokenId: token.id, userId: token.userId, instanceId: token.instanceId, epoch: token.epoch, launchSeq: token.launchSeq } : null;
+    },
+    async readRunningUsage(userIds, now) {
+      const usage = [];
+      for (const userId of userIds) {
+        const rows = [...hosted.values()].filter((row) => row.userId === userId && row.desired === 'running');
+        if (rows.length === 0) continue;
+        const disabled = rows.filter((row) => blocks.has(activeKey(row))).length;
+        usage.push({ userId, running: rows.length, disabled, hosting: await ke.tx.readHostingEntitlement(userId, now) });
+      }
+      return usage;
     },
     async cleanup() {},
   };

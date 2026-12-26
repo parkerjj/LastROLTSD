@@ -1,6 +1,6 @@
 import type { MysqlDatabase, MysqlRow } from '../db/mysql-client';
 import type { CharacterIdentity } from './character-transfer';
-import { queryEntitlements, queryHostingEntitlement, type HostingEntitlementView, type KeEntitlements } from './entitlements';
+import { queryEntitlements, queryEntitlementViews, queryHostingEntitlement, type HostingEntitlementView, type KeEntitlements } from './entitlements';
 import type { ActiveInstanceInfo, CharacterReport, KeLicenseMode } from './types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -148,6 +148,8 @@ export interface KeTx {
   listActive(userId: number, threshold: number): Promise<ActiveInstanceInfo[]>;
   /** 托管资格视图（离线挂机权益、总额度、最晚到期时间）；与 readEntitlements 同源流水。 */
   readHostingEntitlement(userId: number, now: number): Promise<HostingEntitlementView>;
+  /** 一次查询同时读出 readEntitlements 与 readHostingEntitlement 的结果（心跳用）。 */
+  readEntitlementViews(userId: number, now: number): Promise<{ entitlements: KeEntitlements; hosting: HostingEntitlementView }>;
   /** 同一用户同一角色下仍有效（ACTIVE/IDLE）的其他实例（续连接管 / 托管互斥判断）。 */
   listSameCharacter(userId: number, aid: number, cid: number, nid: number, excludeInstanceId: string): Promise<SameCharacterRow[]>;
   /** 占槽的 ACTIVE auto 实例（超额收敛用）。 */
@@ -312,6 +314,8 @@ export function txFor(db: MysqlDatabase): KeTx {
     },
 
     readHostingEntitlement: (userId, now) => queryHostingEntitlement(db, userId, now),
+
+    readEntitlementViews: (userId, now) => queryEntitlementViews(db, userId, now),
 
     async listSameCharacter(userId, aid, cid, nid, excludeInstanceId) {
       const rows = await db.all<MysqlRow>(

@@ -109,7 +109,7 @@ new_sqlite_classes = ["AgentHub"]
 ```
 
 启用后：`GET /api/v1/ke/agent/ws`（同样需要请求签名，空 body）升级为 WebSocket；面板启停与 agent 回执会向对应 DO 发
-`{"t":"rev"}` 信号，agent 收到后立刻对账。未绑定时该路由返回 501，agent 自动退回 60 秒租约，功能不受影响。
+`{"t":"rev"}` 信号，agent 收到后立刻对账。未绑定时该路由直接返回 501（不查库、不验签），agent 自动退回 60 秒租约，功能不受影响。
 DO 内不使用任何定时器/alarm，保活用 `setWebSocketAutoResponse`（ping→pong 不唤醒 DO，不计费）。
 
 ## Cron（`*/5 * * * *`）

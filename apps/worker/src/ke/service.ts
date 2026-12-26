@@ -127,10 +127,14 @@ function assertModuleRequest(input: BindInput): void {
 /** 读取账号当前权益；没有核心模块就不能签发任何授权（start / heartbeat / 下发密钥的 bind）。 */
 async function requireCoreEntitlement(tx: KeTx, userId: number, now: number): Promise<KeEntitlements> {
   const entitlements = await tx.readEntitlements(userId, now);
+  assertCoreModule(entitlements);
+  return entitlements;
+}
+
+function assertCoreModule(entitlements: KeEntitlements): void {
   if (!entitlements.modules.has(KE_CORE_MODULE)) {
     throw new KeFailure('KE_NOT_ENTITLED', 403, '账号未开通核心模块');
   }
-  return entitlements;
 }
 
 function featuresOf(entitlements: KeEntitlements): string[] {
@@ -188,6 +192,7 @@ async function checkHostedPrincipal(
   ownerId: number,
   report: CharacterReport,
   now: number,
+  known?: HostingEntitlementView,
 ): Promise<Denied | { entitlement: HostingEntitlementView }> {
   if (principal.instanceId !== instanceId) throw new KeFailure('KE_AUTH_FORBIDDEN', 403, '实例不属于当前授权');
   const row = await tx.findHostedRow(instanceId);
@@ -197,7 +202,7 @@ async function checkHostedPrincipal(
   if (row.aid !== report.aid || row.cid !== report.cid || row.nid !== report.nid) {
     return { denied: new KeFailure('KE_CHARACTER_MISMATCH', 403, '上报的角色与托管登记不一致') };
   }
-  const entitlement = await tx.readHostingEntitlement(ownerId, now);
+  const entitlement = known ?? await tx.readHostingEntitlement(ownerId, now);
   if (!hostingEligible(entitlement)) {
     await tx.stopHostedByPolicy(instanceId, 'no-hosting-entitlement', now);
     return { denied: new KeFailure('KE_HOSTING_ENTITLEMENT_REQUIRED', 403, '账号没有离线挂机资格') };
@@ -420,12 +425,11 @@ export function createKeService(repository: KeRepository, config: KeConfig, now:
         }
         if (found.state !== 'ACTIVE') throw new KeFailure('KE_INSTANCE_NOT_ACTIVE', 409, '实例未处于运行状态');
         assertSameCharacter(found, report);
-        const entitlements = await requireCoreEntitlement(tx, ownerId, timestamp);
-        let hostingEntitlement: HostingEntitlementView | null = null;
+        const { entitlements, hosting } = await tx.readEntitlementViews(ownerId, timestamp);
+        assertCoreModule(entitlements);
         if (extra?.hosted) {
-          const check = await checkHostedPrincipal(tx, extra.hosted, instanceId, ownerId, report, timestamp);
+          const check = await checkHostedPrincipal(tx, extra.hosted, instanceId, ownerId, report, timestamp, hosting);
           if (isDenied(check)) return check;
-          hostingEntitlement = check.entitlement;
         }
         // 心跳已超时的 ACTIVE 实例名额可能已被顶替：额度已被他人占满时不得凭心跳「复活」，按被顶替处理。
         const threshold = timestamp - KE_LIVENESS_WINDOW_MS;
@@ -434,7 +438,6 @@ export function createKeService(repository: KeRepository, config: KeConfig, now:
         }
         // I6：到期/缩水收敛。先算资格再算额度，被淘汰者持久化（托管：desired=stopped；非托管：KICKED），
         // 下一次心跳（或本次）拿到明确的拒绝；结果确定，不会来回踢。
-        const hosting = hostingEntitlement ?? await tx.readHostingEntitlement(ownerId, timestamp);
         const active = await tx.listActiveForConvergence(ownerId, threshold);
         const verdicts = planConvergence({
           eligible: hostingEligible(hosting),

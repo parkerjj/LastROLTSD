@@ -246,6 +246,19 @@ export function createHostedService(
     });
   }
 
+  /**
+   * 逐个收敛之前先不加锁地批量预筛：没有停用角色、资格有效且没超额的用户，enforceUser 必然什么都不做，直接跳过。
+   * 预筛之后才发生的变化由下一次租约、心跳或 Cron 处理；真正停止实例仍在 enforceUser 的用户锁内重新判定。
+   */
+  async function enforceUsers(userIds: readonly number[]): Promise<number> {
+    if (userIds.length === 0) return 0;
+    let stopped = 0;
+    for (const usage of await repository.readRunningUsage(userIds, now())) {
+      if (usage.disabled > 0 || !hostingEligible(usage.hosting) || usage.running > usage.hosting.slots) stopped += await enforceUser(usage.userId);
+    }
+    return stopped;
+  }
+
   function assertOnline(agent: AgentRow): void {
     if (agent.status === 'down') throw new KeFailure('KE_AGENT_FENCED', 409, 'agent 已被围栏，请清场后重新注册');
   }
@@ -469,26 +482,26 @@ export function createHostedService(
           load15: input.loadAvg?.[2] ?? null,
           cpuCores: input.cpuCores ?? null,
         }, timestamp);
-        for (const reported of input.instances) {
-          const row = await tx.findHosted(reported.id);
-          if (row !== null && row.assignedAgent === agent.agentId && row.epoch === reported.epoch
-            && ['starting', 'running', 'backoff', 'stopping'].includes(reported.phase)) {
-            await tx.applyReport(reported.id, reported.epoch, reported.phase, reported.retryAt, timestamp);
-            // launch 阶段的失败只体现在租约里；原因没变就保留最初的时间。
-            if (reported.phase === 'backoff' && reported.reason != null && reported.reason !== row.lastError) {
-              await tx.recordError(reported.id, reported.reason, agent.agentId, timestamp);
-            }
+        const rows = await tx.listHostedByAgent(agent.agentId);
+        const assigned = new Map(rows.map((row) => [row.instanceId, row]));
+        const accepted = input.instances.filter((reported) => assigned.get(reported.id)?.epoch === reported.epoch
+          && ['starting', 'running', 'backoff', 'stopping'].includes(reported.phase));
+        await tx.applyReports(accepted, timestamp);
+        for (const reported of accepted) {
+          // launch 阶段的失败只体现在租约里；原因没变就保留最初的时间。
+          if (reported.phase === 'backoff' && reported.reason != null && reported.reason !== assigned.get(reported.id)!.lastError) {
+            await tx.recordError(reported.id, reported.reason, agent.agentId, timestamp);
           }
         }
         await tx.recomputeReserved(agent.agentId, timestamp);
-        return { fenced: false, rows: await tx.listHostedByAgent(agent.agentId), maxInstances: locked.maxInstances };
+        return { fenced: false, rows, maxInstances: locked.maxInstances };
       });
       if (first.fenced) {
         return { fenced: true, server_time_ms: timestamp, lease_ms: AGENT_LEASE_MS, max_instances: first.maxInstances, instances: [] };
       }
       // 资格/上限在每次租约对账时重新判定（不缓存）：失去资格的实例在这一轮就被标记为 stopped。
       const users = [...new Set(first.rows.filter((row) => row.desired === 'running').map((row) => row.userId))];
-      for (const userId of users) await enforceUser(userId);
+      await enforceUsers(users);
       const rows = await repository.transaction((tx) => tx.listHostedByAgent(agent.agentId));
       return {
         fenced: false,
@@ -705,7 +718,7 @@ export function createHostedService(
       }
       // 资格/上限扫描：时间驱动的到期没有事件，租约对账、heartbeat、这里三处都要查。
       const users = await repository.transaction((tx) => tx.listRunningUserIds(ENTITLEMENT_SWEEP_LIMIT));
-      for (const userId of users) summary.enforced += await enforceUser(userId);
+      summary.enforced = await enforceUsers(users);
       // 队列扫描：事件触发的调度可能丢失（Worker 在写库后、调度前崩溃），这里兜底。
       const queued = await repository.transaction((tx) => tx.listQueued(QUEUE_SCAN_LIMIT));
       for (const row of queued) {

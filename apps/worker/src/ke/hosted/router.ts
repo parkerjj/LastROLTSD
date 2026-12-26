@@ -272,6 +272,8 @@ export function registerHostedRoutes(app: Hono<any>, deps: HostedRouterDeps): vo
 
   // WebSocket 推送（Hibernation DO）：握手同样要签名（GET，空 body）。未启用 DO 时返回 501，agent 自动退回轮询。
   app.get('/api/v1/ke/agent/ws', async (c: any) => {
+    // 未启用时先答复：agent 会不断重连来问，不必每次都查库验签。
+    if (!deps.connectPush) return c.json({ error: { code: 'KE_PUSH_DISABLED', message: '未启用推送' } }, 501);
     const ctx = await serviceFor(c.req.raw);
     if (!ctx) return deps.unavailable(c);
     try {
@@ -283,7 +285,6 @@ export function registerHostedRoutes(app: Hono<any>, deps: HostedRouterDeps): vo
         body: new Uint8Array(0),
       });
       if (agent.status === 'down') throw new KeFailure('KE_AGENT_FENCED', 409, 'agent 已被围栏，请清场后重新注册');
-      if (!deps.connectPush) return c.json({ error: { code: 'KE_PUSH_DISABLED', message: '未启用推送' } }, 501);
       if (c.req.header('upgrade')?.toLowerCase() !== 'websocket') throw badRequest();
       return await deps.connectPush(agent.agentId, c.req.raw);
     } catch (error) {

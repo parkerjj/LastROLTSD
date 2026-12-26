@@ -55,6 +55,19 @@ async function insertAgent(database: MysqlDatabase, id: string, maxInstances: nu
   );
 }
 
+/** 记录经过的 SQL（事务计 BEGIN/COMMIT 两条），用于确认语句数不随实例数增长。 */
+function recordSql(database: MysqlDatabase, log: string[]): MysqlDatabase {
+  const wrap = (db: MysqlDatabase): MysqlDatabase => ({
+    all: (sql, values) => { log.push(sql); return db.all(sql, values); },
+    first: (sql, values) => { log.push(sql); return db.first(sql, values); },
+    run: (sql, values) => { log.push(sql); return db.run(sql, values); },
+    transaction: (work) => { log.push('BEGIN', 'COMMIT'); return db.transaction((tx) => work(wrap(tx))); },
+    healthcheck: () => db.healthcheck(),
+    close: () => db.close(),
+  });
+  return wrap(database);
+}
+
 const create = (service: ReturnType<typeof createHostedService>, userId: number, aid = 1000001) =>
   service.create(String(userId), { nid: 3, aid, cid: 2000002, charName: `Char${aid}`, gameAccount: `acct${aid}`, gamePassword: `pw-${aid}` });
 
@@ -198,6 +211,123 @@ describe.skipIf(!runMysqlTests)('托管 × MySQL（迁移 028）', () => {
       expect((await service.start(String(alice), second.id)).notify).toEqual([]);
       const rows = await database.all<{ phase: string; assigned_agent: string | null }>('SELECT phase, assigned_agent FROM ke_hosted_instances WHERE instance_id = ?', [second.id]);
       expect(rows[0]).toMatchObject({ phase: 'queued', assigned_agent: null });
+    });
+  }, 120_000);
+
+  it('租约批量对账：各实例按自己的 phase/retry_at 落库，过期 epoch 与别台的实例不受影响，SQL 数不随实例数增长', async () => {
+    await withAuthTestDatabase(async ({ database }) => {
+      const now = Date.now();
+      const users = [await insertUser(database, 'alice', 3), await insertUser(database, 'bob', 3), await insertUser(database, 'carol', 3)];
+      await insertAgent(database, AGENT_A, 20, now);
+      const log: string[] = [];
+      const repository = createHostedRepository(recordSql(database, log));
+      let clock = now;
+      const service = createHostedService(repository, config(), () => clock);
+      const ids: string[] = [];
+      for (const [index, user] of users.entries()) {
+        for (let n = 0; n < 3; n += 1) {
+          clock += 1; // 登记时间各不相同，“最晚的一个”才有确定含义
+          const { id } = await create(service, user, 1 + index * 10 + n);
+          await service.start(String(user), id);
+          ids.push(id);
+        }
+      }
+      await insertAgent(database, AGENT_B, 20, now);
+      await database.run('UPDATE ke_hosted_instances SET assigned_agent = ? WHERE instance_id = ?', [AGENT_B, ids[8]]);
+      const agent = (await repository.findAgent(AGENT_A))!;
+      const lease = (instances: { id: string; epoch: number; phase: string; retryAt: number | null; reason?: string }[]) =>
+        service.lease(agent, { version: '1', packageId: 'pkg', memAvailableMb: 900, cleanSlate: false, instances } as never);
+
+      log.length = 0;
+      await lease([{ id: ids[0]!, epoch: 1, phase: 'running', retryAt: null }]);
+      const single = log.length;
+
+      log.length = 0;
+      const response = await lease([
+        ...ids.slice(0, 5).map((id) => ({ id, epoch: 1, phase: 'running', retryAt: null })),
+        { id: ids[5]!, epoch: 1, phase: 'backoff', retryAt: now + 60_000, reason: 'busy' },
+        { id: ids[6]!, epoch: 99, phase: 'running', retryAt: null },
+        { id: ids[7]!, epoch: 1, phase: 'bogus', retryAt: null },
+        { id: ids[8]!, epoch: 1, phase: 'running', retryAt: null },
+        { id: '00000000-0000-4000-8000-000000000000', epoch: 1, phase: 'running', retryAt: null },
+      ]);
+      // 多出来的只有：backoff 这一组的更新，和它的失败原因。
+      expect(log.length - single).toBe(2);
+      expect(response.instances).toHaveLength(8);
+      const rows = await database.all<{ instance_id: string; phase: string; retry_at: number | null; last_report_at: number | null; last_error: string | null }>(
+        'SELECT instance_id, phase, retry_at, last_report_at, last_error FROM ke_hosted_instances');
+      const byId = new Map(rows.map((row) => [row.instance_id, row]));
+      for (const id of ids.slice(0, 5)) expect(byId.get(id)).toMatchObject({ phase: 'running', retry_at: null, last_report_at: clock, last_error: null });
+      expect(byId.get(ids[5]!)).toMatchObject({ phase: 'backoff', retry_at: now + 60_000, last_report_at: clock, last_error: 'busy' });
+      for (const id of ids.slice(6)) expect(byId.get(id)).toMatchObject({ phase: 'assigned', last_report_at: null });
+
+      // 只有出问题的用户被处理：bob 失去资格，carol 的一个角色被停用，alice 不受影响。
+      await database.run("UPDATE ke_entitlements SET revoked_at = 1 WHERE user_id = ? AND resource = 'module:hosting'", [users[1]]);
+      await database.run('INSERT INTO ke_hosted_blocks (nid, aid, cid, reason, blocked_by, created_at) VALUES (3, 21, 2000002, ?, NULL, 1)', ['违规']);
+      await lease([]);
+      const after = await database.all<{ aid: number; desired: string; stop_reason: string | null }>('SELECT aid, desired, stop_reason FROM ke_hosted_instances ORDER BY aid');
+      expect(after.map((row) => [Number(row.aid), row.desired, row.stop_reason])).toEqual([
+        [1, 'running', null], [2, 'running', null], [3, 'running', null],
+        [11, 'stopped', 'no-hosting-entitlement'], [12, 'stopped', 'no-hosting-entitlement'], [13, 'stopped', 'no-hosting-entitlement'],
+        [21, 'stopped', 'disabled'], [22, 'running', null], [23, 'running', null],
+      ]);
+      // 额度缩到 2：alice 只停最晚的一个。
+      await database.run("UPDATE ke_entitlements SET quantity = 1 WHERE user_id = ? AND source_ref = 'test-extra'", [users[0]]);
+      await lease([]);
+      expect(await database.all('SELECT aid FROM ke_hosted_instances WHERE user_id = ? AND desired = ? ORDER BY aid', [users[0], 'running'])).toEqual([{ aid: 1 }, { aid: 2 }]);
+    });
+  }, 120_000);
+
+  it('租约批量更新只锁本机的行：别台 VPS 的角色正被其他事务占用时不会互相等待', async () => {
+    await withAuthTestDatabase(async ({ database, createDatabase }) => {
+      const now = Date.now();
+      const alice = await insertUser(database, 'alice', 14);
+      await insertAgent(database, AGENT_A, 20, now);
+      const repository = createHostedRepository(database);
+      const service = createHostedService(repository, config(), () => now);
+      const ids: string[] = [];
+      for (let aid = 1; aid <= 12; aid += 1) {
+        const { id } = await create(service, alice, aid);
+        await service.start(String(alice), id);
+        ids.push(id);
+      }
+      await insertAgent(database, AGENT_B, 20, now);
+      const foreign = [...ids].sort()[3]!; // 主键顺序的中间：只要扫全表就一定会碰到
+      await database.run('UPDATE ke_hosted_instances SET assigned_agent = ? WHERE instance_id = ?', [AGENT_B, foreign]);
+      await database.all('ANALYZE TABLE ke_hosted_instances'); // 有了统计信息，优化器才会像线上那样权衡是否扫全表
+      const agent = (await repository.findAgent(AGENT_A))!;
+      const instances = ids.filter((id) => id !== foreign).map((id) => ({ id, epoch: 1, phase: 'running', retryAt: null }));
+      await createDatabase().transaction(async (blocker) => {
+        await blocker.all('SELECT instance_id FROM ke_hosted_instances WHERE instance_id = ? FOR UPDATE', [foreign]);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('lease waited on another agent row')), 3_000); });
+        try {
+          await expect(Promise.race([
+            service.lease(agent, { version: '1', packageId: 'pkg', memAvailableMb: 900, cleanSlate: false, instances } as never), deadline,
+          ])).resolves.toMatchObject({ fenced: false });
+        } finally {
+          clearTimeout(timer);
+        }
+      });
+    });
+  }, 120_000);
+
+  it('心跳只读一次权益流水，授权内容不变', async () => {
+    await withAuthTestDatabase(async ({ database }) => {
+      const now = Date.now();
+      const alice = await insertUser(database, 'alice', 1);
+      const log: string[] = [];
+      const service = createKeService(createKeRepository(recordSql(database, log)), config(), () => now);
+      const id = '11111111-1111-4111-8111-111111111111';
+      const report = { aid: 1, cid: 2, nid: 3, char_name: 'P', base_level: 1, job_level: 1, job_id: 1, map_name: 'prontera' };
+      const attestation = { buildId: null, buildHash: null, ipHash: null, uaHash: null };
+      await service.bind(String(alice), { instanceId: id, report, needWasmKey: false, kePublicKey: null, ...attestation } as never);
+      await service.start(String(alice), { instanceId: id, kickInstanceId: null, mode: 'auto', report, needWasmKey: false, kePublicKey: null, ...attestation } as never);
+      log.length = 0;
+      const { license } = await service.heartbeat(String(alice), id, report, Math.floor(now / 1000), attestation);
+      expect(log.filter((sql) => sql.includes('ke_entitlements'))).toHaveLength(1);
+      const payload = JSON.parse(Buffer.from(license.split('.').at(-2)!, 'base64url').toString()) as { features: string[] };
+      expect(payload.features).toEqual(['core', 'hosting', 'standalone']);
     });
   }, 120_000);
 

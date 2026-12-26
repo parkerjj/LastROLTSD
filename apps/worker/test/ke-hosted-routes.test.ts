@@ -81,6 +81,14 @@ describe('agent 路由：必须带有效签名，缺失/畸形一律 401', () =>
     });
   }
 
+  it('未启用推送时 agent/ws 直接返回 501，不查库也不验签', async () => {
+    const app = new Hono();
+    const queries: string[] = [];
+    registerKeRoutes(app, bindings(), { first: async (sql: string) => { queries.push(sql); return { enforced: 0 }; } } as unknown as MysqlDatabase);
+    expect(await call(app, 'GET', '/api/v1/ke/agent/ws')).toEqual({ status: 501, code: 'KE_PUSH_DISABLED' });
+    expect(queries).toEqual([]);
+  });
+
   it('过大的请求体在鉴权之前被拒绝', async () => {
     const app = appFor();
     const response = await app.request('/api/v1/ke/agent/lease', { method: 'POST', body: 'x'.repeat(20_000), headers: { 'content-length': '20000' } });

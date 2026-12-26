@@ -1,6 +1,7 @@
-import { MysqlDatabaseError, type MysqlDatabase, type MysqlRow } from '../../db/mysql-client';
+import { makePlaceholders, MysqlDatabaseError, type MysqlDatabase, type MysqlRow } from '../../db/mysql-client';
 import { insertAdminAudit } from '../../admin/audit';
 import type { AdminAuditEntry } from '../../admin/types';
+import { foldHostingEntitlement, queryHostingEntitlements, type HostingEntitlementView } from '../entitlements';
 import { txFor, type KeTx } from '../repository';
 import type { SchedulableAgent } from './policy';
 
@@ -91,6 +92,23 @@ export interface NewHostedToken {
   expiresAt: number;
 }
 
+export interface PhaseReport {
+  id: string;
+  epoch: number;
+  phase: string;
+  retryAt: number | null;
+}
+
+/** 某用户正在运行的托管概况：用于不加锁地预筛“是否需要收敛”。 */
+export interface RunningUsage {
+  userId: number;
+  /** desired=running 的数量，含已被停用的角色。 */
+  running: number;
+  /** 其中角色已被管理员停用、却仍在运行的数量。 */
+  disabled: number;
+  hosting: HostingEntitlementView;
+}
+
 export interface HostedBearerRecord {
   tokenId: number;
   userId: number;
@@ -152,6 +170,8 @@ export interface HostedTx {
   release(instanceId: string, toQueue: boolean, reason: string | null, now: number): Promise<string | null>;
   bumpLaunchSeq(instanceId: string, now: number): Promise<number>;
   applyReport(instanceId: string, epoch: number, phase: string, retryAt: number | null, now: number): Promise<boolean>;
+  /** 批量 applyReport（租约对账用）：phase 与 retryAt 相同的实例合并成一条更新，条件与 applyReport 一致。 */
+  applyReports(reports: readonly PhaseReport[], now: number): Promise<void>;
   /** 标记换服务器：仅当 desired=running、仍在 fromAgentId 上且尚未迁移；返回是否生效。 */
   markMigrating(instanceId: string, fromAgentId: string, target: string | null, now: number): Promise<boolean>;
   /** 记录最近一次失败；reason 为 null 表示 agent 没有给出原因。 */
@@ -178,6 +198,8 @@ export interface HostedRepository {
   /** 签名校验前取公钥：不进事务、不加锁。 */
   findAgent(agentId: string): Promise<AgentRow | null>;
   readHostedBearer(digest: Uint8Array, now: number): Promise<HostedBearerRecord | null>;
+  /** 一次读出多个用户的运行概况：不进事务、不加锁，只能用于预筛；没有运行中托管的用户不在结果里。 */
+  readRunningUsage(userIds: readonly number[], now: number): Promise<RunningUsage[]>;
   cleanup(now: number): Promise<void>;
 }
 
@@ -493,6 +515,24 @@ function hostedTxFor(db: MysqlDatabase): HostedTx {
       return result.affectedRows === 1;
     },
 
+    async applyReports(reports, now) {
+      const groups = new Map<string, PhaseReport[]>();
+      for (const report of reports) {
+        const key = `${report.phase}:${report.retryAt ?? ''}`;
+        const group = groups.get(key);
+        if (group) group.push(report);
+        else groups.set(key, [report]);
+      }
+      for (const group of groups.values()) {
+        // 表小时优化器会改成扫全表，连别台 VPS 的行一起锁住；FORCE INDEX 让它按主键逐行定位。epoch 必须逐个对应，所以再按二元组过滤。
+        await db.run(
+          `UPDATE ke_hosted_instances FORCE INDEX (PRIMARY) SET phase = ?, retry_at = ?, last_report_at = ?, updated_at = ?
+           WHERE instance_id IN (${group.map(() => '?').join(', ')}) AND (instance_id, epoch) IN (${makePlaceholders(group.length, 2)}) AND assigned_agent IS NOT NULL`,
+          [group[0]!.phase, group[0]!.retryAt, now, now, ...group.map((report) => report.id), ...group.flatMap((report) => [report.id, report.epoch])],
+        );
+      }
+    },
+
     async markMigrating(instanceId, fromAgentId, target, now) {
       const result = await db.run(
         "UPDATE ke_hosted_instances SET phase = 'migrating', migrating_since = ?, move_target = ?, updated_at = ? WHERE instance_id = ? AND desired = 'running' AND assigned_agent = ? AND migrating_since IS NULL",
@@ -595,6 +635,23 @@ export function createHostedRepository(database: MysqlDatabase): HostedRepositor
         tokenId: asNumber(row.id), userId: asNumber(row.user_id), instanceId: String(row.instance_id),
         epoch: asNumber(row.epoch), launchSeq: asNumber(row.launch_seq),
       };
+    },
+
+    async readRunningUsage(userIds, now) {
+      if (userIds.length === 0) return [];
+      const rows = await database.all<MysqlRow>(
+        `SELECT h.user_id, COUNT(*) AS running, COUNT(b.nid) AS disabled
+         FROM ke_hosted_instances AS h
+         LEFT JOIN ke_hosted_blocks AS b ON b.nid = h.nid AND b.aid = h.aid AND b.cid = h.cid
+         WHERE h.desired = 'running' AND h.user_id IN (${userIds.map(() => '?').join(', ')})
+         GROUP BY h.user_id ORDER BY h.user_id`,
+        [...userIds],
+      );
+      const hosting = await queryHostingEntitlements(database, userIds, now);
+      return rows.map((row) => {
+        const userId = asNumber(row.user_id);
+        return { userId, running: asNumber(row.running), disabled: asNumber(row.disabled), hosting: hosting.get(userId) ?? foldHostingEntitlement([]) };
+      });
     },
 
     async cleanup(now) {
