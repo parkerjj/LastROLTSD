@@ -1,4 +1,5 @@
-import { Hono } from 'hono';
+// 每个请求都会重建应用：quick 预设的线性路由注册最快，默认的正则路由要先编译全部路由。
+import { Hono } from 'hono/quick';
 import { COMMERCE_STRIPE_API_VERSION, commerceConfigIssueFields, resolveAppEnv, resolveCommerceConfig, type AppEnv } from './env';
 import { healthPayload } from './routes/health';
 import type { MysqlDatabase } from './db/mysql-client';

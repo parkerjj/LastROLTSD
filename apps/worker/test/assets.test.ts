@@ -17,6 +17,21 @@ it('keeps upstream image failures out of Worker error logs', async () => {
 });
 
 describe('RMS item asset proxy', () => {
+  it('上游确认没有的图片短期缓存 404，避免每次展示都回源；上游故障不缓存', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 404 }));
+    try {
+      const missing = await createApp({} as never).request('/api/v1/assets/items/small/5881.gif');
+      expect(missing.status).toBe(404);
+      expect(missing.headers.get('cache-control')).toBe('public, max-age=3600, s-maxage=86400');
+      fetchMock.mockImplementation(async () => new Response(null, { status: 503 }));
+      const failed = await createApp({} as never).request('/api/v1/assets/items/small/5881.gif');
+      expect(failed.status).toBe(502);
+      expect(failed.headers.get('cache-control')).toBe('no-store');
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   it('fetches a fixed RMS asset URL and returns a cacheable image', async () => {
     const upstream = new Response(new Uint8Array([71, 73, 70, 56]), { status: 200, headers: { 'content-type': 'image/gif' } });
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(upstream);

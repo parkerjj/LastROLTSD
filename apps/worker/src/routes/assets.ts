@@ -20,7 +20,11 @@ function safeAssetPath(path: string): string | null {
 
 export function registerAssetRoute(app: Hono<any>): void {
   const upstreamFailure = (status: 404 | 502): Response =>
-    markExpectedUpstreamFailure(new Response(null, { status, headers: { 'cache-control': 'no-store' } }));
+    markExpectedUpstreamFailure(new Response(null, {
+      status,
+      // 上游确认没有这张图：短期缓存，避免每次展示都回源；上游故障随时可能恢复，不缓存。
+      headers: { 'cache-control': status === 404 ? 'public, max-age=3600, s-maxage=86400' : 'no-store' },
+    }));
   app.get('/api/v1/assets/*', async (c) => {
     const assetPath = safeAssetPath(c.req.path.slice(ASSET_PREFIX.length));
     if (!assetPath) return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
