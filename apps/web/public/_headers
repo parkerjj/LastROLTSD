@@ -40,3 +40,20 @@
 /account/admin/hosting/
   Cache-Control: no-store
   Referrer-Policy: no-referrer
+# 静态文件：不设的话浏览器每次打开页面都要逐个回源确认，每次都计一次 Workers 请求。
+# 不用 immutable：请求不存在的 /assets/* 会得到 index.html，长期缓存会让发布瞬间的错配无法自愈。
+/assets/*
+  Cache-Control: public, max-age=86400
+/brand/*
+  Cache-Control: public, max-age=86400
+/ui/*
+  Cache-Control: public, max-age=86400
+/tutorial/*
+  Cache-Control: public, max-age=86400
+/ke/worldmap/*
+  Cache-Control: public, max-age=86400
+# 数据文件随发布更新，只缓存一小时。
+/catalog/*
+  Cache-Control: public, max-age=3600
+/ke/*.json
+  Cache-Control: public, max-age=3600
