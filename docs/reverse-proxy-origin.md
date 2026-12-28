@@ -7,6 +7,8 @@ VPS reverse proxy is tested and the DNS cutover is explicitly scheduled.
 
 - Public user hostname: `https://ltsd.ro` (eventually a **DNS-only** A record to the VPS).
 - VPS public IPv4: `206.237.9.56`. Nginx terminates TLS.
+- VPS 回源走 IPv6（`2404:8c80:0:1009:4b3:14d8:d839:e30a`、`2404:8c80:0:1009:4d7:1164:1981:54a6`，由 DHCPv6 分配）。
+  换 VPS 或地址变化时，要先更新 `apps/worker/src/network/trusted-proxy.ts` 里的地址并发布，再切换 Nginx。
 - Worker origin hostname: `https://origin.ltsd.ro` (proxied Worker Custom Domain attached to `lastroweb-production`).
 - **Do not point the origin domain back at the VPS**; this causes a proxy loop.
 
@@ -50,7 +52,7 @@ Never set the secret as a plain `[vars]` value or commit it to git.
 The Worker accepts `X-LTSD-Client-IP` only when all are true:
 
 1. Request hostname is `origin.ltsd.ro`.
-2. Cloudflare's own `CF-Connecting-IP` equals the configured VPS IP.
+2. Cloudflare's own `CF-Connecting-IP` equals one of the configured VPS IPs (IPv4 or IPv6).
 3. `X-LTSD-Proxy-Secret` matches the secret binding.
 4. `X-LTSD-Client-IP` is a single syntactically valid IPv4 or IPv6 address.
 

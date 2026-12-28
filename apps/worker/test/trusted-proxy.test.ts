@@ -25,6 +25,19 @@ describe('trusted VPS -> Worker identity', () => {
     }
   });
 
+  it('recognises the VPS over IPv6 too, and still fails closed when its secret is wrong', () => {
+    for (const vps of ['2404:8c80:0:1009:4b3:14d8:d839:e30a', '2404:8c80:0:1009:4d7:1164:1981:54a6']) {
+      const req = request('origin.ltsd.ro', '223.5.5.5', { 'cf-connecting-ip': vps });
+      expect(trustedProxyClient(req, 'production', SECRET)?.ip).toBe('223.5.5.5');
+      expect(trustedAuthClientIp(req, 'production', SECRET)).toBe('223.5.5.5');
+      const forged = request('origin.ltsd.ro', '223.5.5.5', { 'cf-connecting-ip': vps, 'x-ltsd-proxy-secret': 'b'.repeat(64) });
+      expect(trustedAuthClientIp(forged, 'production', SECRET)).toBe('unknown');
+    }
+    // 同一 /64 网段里的其他机器不是我们的 VPS。
+    const neighbour = request('origin.ltsd.ro', '223.5.5.5', { 'cf-connecting-ip': '2404:8c80:0:1009::1' });
+    expect(trustedAuthClientIp(neighbour, 'production', SECRET)).toBe('2404:8c80:0:1009::1');
+  });
+
   it('uses the real Cloudflare IP for direct origin callers (agents, CI, hosted children) instead of a shared unknown bucket', () => {
     // 直连 origin 不经反代：转发头一律不采信，按 Cloudflare 看到的真实来源限速。
     for (const overrides of [

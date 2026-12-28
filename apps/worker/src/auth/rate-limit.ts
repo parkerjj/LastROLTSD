@@ -1,4 +1,4 @@
-import { isProxyOriginRequest, LTSD_PROXY_IPV4, trustedProxyClient } from '../network/trusted-proxy';
+import { isFromProxyVps, isProxyOriginRequest, trustedProxyClient } from '../network/trusted-proxy';
 import type { AuthRepository } from './repository';
 import type { AuthRateLimitRule } from './types';
 
@@ -34,7 +34,7 @@ export function trustedAuthClientIp(request: Request, environment: string, proxy
     const proxied = trustedProxyClient(request, environment, proxySecret);
     if (proxied) return proxied.ip;
     // 来自反代 VPS 但身份/密钥/转发地址校验没过：不能把 VPS 的地址当成访客（会让所有用户共用一个桶并污染记录）。
-    if (isProxyOriginRequest(request) && request.headers.get('cf-connecting-ip')?.trim() === LTSD_PROXY_IPV4) return 'unknown';
+    if (isProxyOriginRequest(request) && isFromProxyVps(request)) return 'unknown';
     const cloudflareIp = request.headers.get('cf-connecting-ip')?.trim();
     if (cloudflareIp && cloudflareIp.length <= 64) return cloudflareIp;
   }
