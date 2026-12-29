@@ -1,4 +1,3 @@
-import { AnalyticsEvent, track } from "./analytics";
 import { siteNavMarkup, mountSiteNav } from "./nav";
 import { injectLegalLinksIntoFooters } from "./footer-links";
 import { copyText } from "./clipboard";
@@ -279,9 +278,6 @@ export function mountClientPage(root: HTMLElement): void {
       const copied = await copyText(root.ownerDocument, copyButton.dataset.copy ?? "");
       const hint = copyButton.querySelector(".copy-hint");
       if (copied && hint) {
-        if (copyButton.classList.contains("qq-copy")) {
-          track(AnalyticsEvent.QqGroupCopy);
-        }
         hint.textContent = "已复制";
         window.clearTimeout(copyHintTimer);
         copyHintTimer = window.setTimeout(() => {

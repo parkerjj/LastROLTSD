@@ -28,7 +28,7 @@ const CONFIG: LegalPageConfig = {
       heading: "2. What Data We Collect",
       body: `
         <p><strong>2.1 Account Registration Data.</strong> Email address (login, verification, password reset, membership expiry reminders), display name (public profile, if you choose), and keyed HMAC-SHA-256 password verification material using a random per-account salt (passwords are never stored in plaintext).</p>
-        <p><strong>2.2 Usage Data (automatic).</strong> Our analytics provider 51.la automatically collects: browser user agent, OS, device type, pages visited, navigation path, and anonymized IP address (anonymized within 24 hours). Custom events include: search keywords, item history views, map button clicks, command-copy actions, QQ group copy, monitor account count, sponsor/stripe outbound clicks.</p>
+        <p><strong>2.2 Usage Data.</strong> We no longer use the third-party analytics provider 51.la: it was removed on 29 December 2026 and collects no new data. Data it collected before that date is covered by Section 6.</p>
         <p><strong>2.3 Payment Data.</strong> You are redirected to Stripe's checkout page. The Operator receives ONLY a payment confirmation, plan identifier, and activation timestamp. We do NOT receive or store your card number, CVC, or bank account number.</p>
         <p><strong>2.4 Alert Configuration Data.</strong> If you configure email alerts via the monitoring dashboard, we store the LTSD account(s) you wish to monitor, your alert preferences, and alert delivery logs.</p>
         <p><strong>2.5 User-Generated Content.</strong> Guestbook posts may be visible to the public. Configuration sharing hall entries are visible only to logged-in users after you choose to share and save them. You can withdraw a shared configuration from the hall; copies already saved by other users remain in their accounts.</p>
@@ -44,7 +44,6 @@ const CONFIG: LegalPageConfig = {
             <tr><td>Account registration, login, password reset</td><td>Contract performance (Art. 6(1)(b))</td></tr>
             <tr><td>VIP Membership activation and management</td><td>Contract performance (Art. 6(1)(b))</td></tr>
             <tr><td>Email alerts</td><td>Consent (Art. 6(1)(a)) — you opt in explicitly</td></tr>
-            <tr><td>Website analytics (51.la)</td><td>Legitimate interest (Art. 6(1)(f)) — aggregated usage, not profiling</td></tr>
             <tr><td>Security, fraud prevention, abuse detection</td><td>Legitimate interest (Art. 6(1)(f))</td></tr>
             <tr><td>Guestbook / configuration hall hosting</td><td>Legitimate interest (Art. 6(1)(f)) — community operation</td></tr>
             <tr><td>Security and anti-abuse records (IP address, approximate location, device identifier, browser fingerprint)</td><td>Legitimate interest (Art. 6(1)(f)) — preventing abuse and resolving ownership disputes</td></tr>
@@ -65,11 +64,10 @@ const CONFIG: LegalPageConfig = {
           <thead><tr><th>Processor</th><th>Location</th><th>Purpose</th><th>Data Shared</th></tr></thead>
           <tbody>
             <tr><td><strong>Stripe Payments Europe, Ltd.</strong></td><td>Ireland (EU)</td><td>Payment processing</td><td>Plan ID, billing email, amount, timestamp. NO card numbers or CVC.</td></tr>
-            <tr><td><strong>51.la (Analyse Network Co., Ltd.)</strong></td><td>China (CN)</td><td>Web analytics</td><td>Anonymized browser session data, custom events, IP (anonymized within 24h)</td></tr>
             <tr><td><strong>Transactional email service</strong></td><td>EU or US</td><td>Account verification, expiry alerts</td><td>Recipient email, email content. NO credentials.</td></tr>
           </tbody>
         </table>
-        <p><strong>Non-EU transfers.</strong> The only non-EU processor is 51.la (China). The IP address transferred is anonymized within 24 hours and never linked to an identifiable individual. Non-EU mail delivery services are covered by Standard Contractual Clauses (SCCs) per EU Commission Decision 2021/914.</p>
+        <p><strong>Non-EU transfers.</strong> Non-EU mail delivery services are covered by Standard Contractual Clauses (SCCs) per EU Commission Decision 2021/914.</p>
       `,
     },
     {
@@ -81,7 +79,7 @@ const CONFIG: LegalPageConfig = {
             <tr><td>Account data (email, display name)</td><td>Lifetime of account + 30 days after deletion</td></tr>
             <tr><td>Password hash</td><td>Lifetime of account; deleted upon account deletion</td></tr>
             <tr><td>VIP Membership records (Operator-side)</td><td>7 years after expiry (Estonian Accounting Act § 83)</td></tr>
-            <tr><td>51.la analytics</td><td>2 years (processor default)</td></tr>
+            <tr><td>51.la analytics (collected before 29 December 2026)</td><td>2 years (processor default)</td></tr>
             <tr><td>Email alert configuration</td><td>Until modified/deleted + 30 days after account deletion</td></tr>
             <tr><td>Alert delivery logs</td><td>180 days</td></tr>
             <tr><td>Payment records (Operator-side)</td><td>7 years (accounting)</td></tr>
@@ -102,7 +100,7 @@ const CONFIG: LegalPageConfig = {
     {
       heading: "8. Cookies",
       body: `
-        <p><strong>Essential cookies</strong>: Session cookies for login state management — necessary for the Service to function, no consent required. <strong>Local storage</strong>: A random device identifier used solely for security and abuse prevention — strictly necessary, no consent required. <strong>Analytics cookies</strong>: Set by 51.la to track anonymous session data. Opt out via browser settings or a global tool such as <a href="https://www.youronlinechoices.eu" target="_blank" rel="noopener noreferrer">youronlinechoices.eu</a>.</p>
+        <p><strong>Essential cookies</strong>: Session cookies for login state management — necessary for the Service to function, no consent required. <strong>Local storage</strong>: A random device identifier used solely for security and abuse prevention — strictly necessary, no consent required.</p>
       `,
     },
     {
@@ -126,7 +124,7 @@ const CONFIG: LegalPageConfig = {
     {
       heading: "12. International Data Transfers",
       body: `
-        <p>The only non-EU processor is 51.la (China). Data transferred to 51.la is limited to anonymized session data and IP addresses that are anonymized within 24 hours — never linked to an identifiable individual. Transfers are covered by Standard Contractual Clauses (SCCs) per EU Commission Decision 2021/914. All other processing occurs within the European Union (Operator servers are hosted in the EU; Stripe is based in Ireland, EU).</p>
+        <p>Until 29 December 2026, anonymized session data and IP addresses (anonymized within 24 hours, never linked to an identifiable individual) were transferred to 51.la (China) for web analytics. This transfer has ended. Transfers are covered by Standard Contractual Clauses (SCCs) per EU Commission Decision 2021/914. All other processing occurs within the European Union (Operator servers are hosted in the EU; Stripe is based in Ireland, EU).</p>
       `,
     },
     {

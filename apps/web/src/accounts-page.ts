@@ -8,7 +8,6 @@ import {
   launchLegacyClient,
   LAUNCH_POPUP_KEY,
 } from "./game-launch";
-import { AnalyticsEvent, track } from "./analytics";
 import { authApi } from "./auth/api";
 import { authStore } from "./auth/store";
 import { createHostingApi, mountHostingPanel, type HostingApi, type HostingStore } from "./ke-hosting-panel";
@@ -746,8 +745,6 @@ export function mountAccountsPage(
 
   renderAll();
   if (accounts.length > 0) {
-    // 仅上报监控账号数量用于统计功能使用情况，绝不包含账号、密码、名称等任何信息。
-    track(AnalyticsEvent.AccountsUsage, { account_count: accounts.length });
     void refreshAll();
   }
 }

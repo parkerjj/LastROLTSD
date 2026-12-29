@@ -1,6 +1,5 @@
 import "./styles.css";
 import "@phosphor-icons/web/regular";
-import { AnalyticsEvent, initAnalytics, track } from "./analytics";
 import { MarketApi } from "./api";
 import { userErrorMessage } from "./request-error";
 import { copyText } from "./clipboard";
@@ -40,7 +39,6 @@ import { isAuthPage, mountAuthPage } from "./auth/pages";
 
 const pathname = window.location.pathname;
 const authPage = isAuthPage(pathname);
-if (!authPage) initAnalytics();
 
 const root = document.querySelector<HTMLElement>("#app")!;
 if (!root) throw new Error("Missing app root");
@@ -259,7 +257,6 @@ function mountSearchPage(): void {
     const copied = await copyText(document, qqGroup);
     const hint = copyQqGroupButton.querySelector(".copy-hint");
     if (copied && hint) {
-      track(AnalyticsEvent.QqGroupCopy);
       hint.textContent = "已复制";
       window.clearTimeout(copyHintTimer);
       copyHintTimer = window.setTimeout(() => {
@@ -364,27 +361,11 @@ function mountSearchPage(): void {
   async function performSearch(
     filters: SearchFilters,
     shouldScroll = false,
-    trackEvent = false,
   ): Promise<void> {
     const pending = searchController.search(filters);
     renderSearchState();
     await pending;
-    const state = searchController.getState();
     renderSearchState();
-    // 仅在用户主动提交搜索时上报（初始浏览/排序/重试不上报），控制事件量。
-    if (trackEvent && state.page) {
-      track(AnalyticsEvent.Search, {
-        q: filters.q ?? "",
-        has_results: state.page.items.length > 0,
-        has_advanced: !!(
-          filters.map ||
-          filters.shop_type ||
-          filters.price_min !== undefined ||
-          filters.price_max !== undefined ||
-          (filters.options && filters.options.length > 0)
-        ),
-      });
-    }
     if (shouldScroll) scrollToResults();
   }
 
@@ -552,7 +533,6 @@ function mountSearchPage(): void {
   function chooseSuggestion(index: number): void {
     const item = autocompleteItems[index];
     if (!item) return;
-    track(AnalyticsEvent.AutocompleteSelect);
     queryInput.value = item.name;
     hideSuggestions();
     queryInput.focus();
@@ -653,7 +633,6 @@ function mountSearchPage(): void {
   ): Promise<void> {
     lastHistoryItem = item;
     const requestId = ++historyRequestId;
-    track(AnalyticsEvent.ItemHistory, { item_id: item.itemId });
     openDrawer(historyDrawer);
     historyDrawer.innerHTML = drawerFrame(
       "close-history",
@@ -697,7 +676,6 @@ function mountSearchPage(): void {
     const y = Number.isFinite(rawY) ? rawY : 50;
     const left = Number.isFinite(rawLeft) ? rawLeft : 50;
     const top = Number.isFinite(rawTop) ? rawTop : 50;
-    track(AnalyticsEvent.MapOpen, { map_code: code });
     const command = `请带我去 ${code} ${x} ${y} 这个坐标`;
     const naviCommand = `/navi ${code} ${x} ${y}`;
     const safeName = escapeHtml(name);
@@ -823,7 +801,7 @@ function mountSearchPage(): void {
           renderSearchState();
           return;
         }
-        void performSearch(filters, true, true);
+        void performSearch(filters, true);
       } catch (error) {
         setFormError(error instanceof Error ? error.message : "请检查搜索条件");
       }
@@ -1124,10 +1102,6 @@ function mountSearchPage(): void {
       const label = copyButton.querySelector(".copy-command-label");
       const icon = copyButton.querySelector(".copy-command-action i");
       if (ok) {
-        track(AnalyticsEvent.CopyCommand, {
-          map_code: copyButton.dataset.mapCode ?? "",
-          command_type: commandType,
-        });
         copyButton.classList.add("is-copied");
         if (label) label.textContent = "已复制";
         if (icon) icon.className = "ph ph-check";

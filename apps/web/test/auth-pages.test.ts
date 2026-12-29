@@ -7,12 +7,6 @@ import type { AuthSessionResponse } from '../src/auth/types';
 import { isAuthPage, mountAuthPage } from '../src/auth/pages';
 
 const mainMocks = vi.hoisted(() => ({
-  initAnalytics: vi.fn(() => {
-    const script = document.createElement('script');
-    script.id = 'LA_COLLECT';
-    document.head.append(script);
-  }),
-  track: vi.fn(),
   mountAuthPage: vi.fn(),
   mountAccountsPage: vi.fn(),
 }));
@@ -84,7 +78,7 @@ afterEach(() => {
   restoreDom?.();
   authStore.clear();
   vi.restoreAllMocks();
-  vi.doUnmock('../src/analytics');
+  vi.unstubAllEnvs();
   vi.doUnmock('../src/auth/pages');
   vi.doUnmock('../src/accounts-page');
   vi.resetModules();
@@ -430,12 +424,9 @@ describe('auth pages', () => {
     }
   });
 
-  it('routes auth pages before analytics while keeping /accounts on its existing page', async () => {
-    vi.doMock('../src/analytics', () => ({
-      AnalyticsEvent: { Search: 'search', ItemHistory: 'history', MapOpen: 'map', QqGroupCopy: 'copy', AutocompleteSelect: 'select', CopyCommand: 'command' },
-      initAnalytics: mainMocks.initAnalytics,
-      track: mainMocks.track,
-    }));
+  it('routes auth pages and /accounts to their own modules without loading any third-party script', async () => {
+    // 第三方脚本能在用户页面里做任何事（跳转、读取密码框），生产环境也不得加载。
+    vi.stubEnv('PROD', true);
     vi.doMock('../src/auth/pages', async (importOriginal) => ({
       ...(await importOriginal<typeof import('../src/auth/pages')>()),
       mountAuthPage: mainMocks.mountAuthPage,
@@ -444,9 +435,7 @@ describe('auth pages', () => {
 
     const auth = installDom('/account');
     await import('../src/main').catch(() => undefined);
-    expect(mainMocks.initAnalytics).not.toHaveBeenCalled();
-    expect(mainMocks.track).not.toHaveBeenCalled();
-    expect(auth.dom.window.document.getElementById('LA_COLLECT')).toBeNull();
+    expect(auth.dom.window.document.querySelectorAll('script[src]')).toHaveLength(0);
     expect(mainMocks.mountAuthPage).toHaveBeenCalledWith(auth.root, '/account', expect.anything(), expect.anything());
 
     vi.resetModules();
@@ -454,9 +443,9 @@ describe('auth pages', () => {
     restoreDom?.();
     const accounts = installDom('/accounts');
     await import('../src/main');
-    expect(mainMocks.initAnalytics).toHaveBeenCalledTimes(1);
     // 页面模块改为按需加载：挂载发生在动态 import 完成之后。
     await vi.waitFor(() => expect(mainMocks.mountAccountsPage).toHaveBeenCalledTimes(1));
+    expect(accounts.dom.window.document.querySelectorAll('script[src]')).toHaveLength(0);
     accounts.dom.window.close();
   });
 
