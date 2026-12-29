@@ -887,7 +887,7 @@ describe("ke page", () => {
     const calls = vi.mocked(fetch).mock.calls as unknown as Array<[string]>;
     expect(calls.some(([p]) => p === '/ke/worldmap.json')).toBe(true);
     const tabs = Array.from(overlay!.querySelectorAll<HTMLElement>('.ke-wmap-tab')).map((t) => t.textContent);
-    expect(tabs).toEqual(['中土大陆', '次元大陆']);
+    expect(tabs).toEqual(['中土大陆', '次元大陆', '幻影·特殊地图']);
     expect(overlay!.querySelectorAll('.ke-wmap-tab')[0]!.classList.contains('active')).toBe(true);
     expect(overlay!.querySelectorAll('.ke-wmap-cell').length).toBe(5);
   });

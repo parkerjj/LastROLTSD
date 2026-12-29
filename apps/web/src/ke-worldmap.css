@@ -14,6 +14,19 @@
 .ke-wmap-stage-frame { position: relative; width: 100%; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #223034; }
 .ke-wmap-stage { position: absolute; overflow: hidden; border-radius: 8px; }
 .ke-wmap-stage > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* 补充地图页签：没有世界地图坐标的地图按分组列出 */
+.ke-wmap-stage-wrap { min-width: 0; }
+.ke-wmap-stage-frame:has(.ke-wmap-extra) { min-height: min(420px, 60vh); background: var(--cream); }
+.ke-wmap-extra { position: absolute; inset: 0; overflow-y: auto; padding: 12px 14px; }
+.ke-wmap-extra h3 { margin: 14px 0 6px; color: var(--forest); font-size: .8rem; font-weight: 800; }
+.ke-wmap-extra h3:first-child { margin-top: 0; }
+.ke-wmap-extra-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; }
+.ke-wmap-extra button { display: grid; grid-template-columns: 44px 1fr; column-gap: 10px; align-content: center; min-height: 54px; padding: 4px 10px 4px 5px; text-align: left; background: #f7f3ea; border: 1px solid var(--line-light); border-radius: 8px; color: var(--forest); font-size: .78rem; font-weight: 700; cursor: pointer; }
+.ke-wmap-extra img { grid-row: 1 / span 2; align-self: center; width: 44px; height: 44px; border-radius: 5px; }
+.ke-wmap-extra small { color: var(--muted); font-size: .7rem; font-weight: 400; }
+.ke-wmap-extra button:hover:not(:disabled), .ke-wmap-extra button:focus-visible { color: var(--forest); background: #f7f3ea; border-color: var(--forest); outline: none; box-shadow: 0 0 0 1px var(--forest); }
+.ke-wmap-extra button.active, .ke-wmap-extra button.active:hover:not(:disabled) { color: #f7f3ea; background: var(--forest); border-color: var(--forest); }
+.ke-wmap-extra button.active small { color: inherit; }
 .ke-wmap-cell { position: absolute; min-height: 0; padding: 0; background: transparent; border: 1px solid transparent; border-radius: 2px; cursor: pointer; }
 .ke-wmap-cell-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; pointer-events: none; }
 .ke-wmap-cell:hover:not(:disabled), .ke-wmap-cell:focus-visible { background: transparent; border-color: transparent; outline: 2px solid #ffe9a8; outline-offset: -1px; box-shadow: 0 0 8px rgba(255,233,168,.95); z-index: 2; }

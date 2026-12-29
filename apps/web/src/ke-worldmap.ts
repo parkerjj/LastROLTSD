@@ -3,6 +3,7 @@
 // 配置工作台（ke-page）与萌新配置向导（ke-setup-guide-page）共用，避免两处各写一套选图逻辑。
 
 import "./ke-worldmap.css";
+import { EXTRA_MAP_GROUPS } from "./ke-worldmap-extra";
 
 // —— 世界地图选图（/ke/worldmap.json，由 scripts/build-ke-worldmap.mjs 从进阶客户端提取） ——
 
@@ -30,7 +31,12 @@ interface WorldmapLayer {
 
 interface WorldmapData {
   layers: WorldmapLayer[];
+  /** 地图代码 → 中文名，供补充地图页签使用；加载失败时为空，回退显示代码。 */
+  names: Record<string, string>;
 }
+
+/** 补充地图页签的 id：游戏世界地图没有格子的地图（幻影、梦魇等）。 */
+const EXTRA_TAB = "extra";
 
 // —— 世界地图选图浮层 ——
 
@@ -39,10 +45,15 @@ const worldmapCache = new WeakMap<HTMLElement, Promise<WorldmapData>>();
 function loadWorldmap(root: HTMLElement): Promise<WorldmapData> {
   const cached = worldmapCache.get(root);
   if (cached) return cached;
+  const names = fetch("/ke/mapnames.json", { credentials: "same-origin" })
+    .then((response) => (response.ok ? (response.json() as Promise<{ names?: Record<string, string> }>) : null))
+    .then((file) => file?.names ?? {})
+    .catch(() => ({}));
   const request = fetch("/ke/worldmap.json", { credentials: "same-origin" })
-    .then((response) => {
+    .then(async (response) => {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return response.json() as Promise<WorldmapData>;
+      const { layers } = (await response.json()) as Pick<WorldmapData, "layers">;
+      return { layers, names: await names };
     })
     .catch((err: unknown) => {
       worldmapCache.delete(root);
@@ -77,7 +88,7 @@ export function openWorldmapPicker(root: HTMLElement, opts: WorldmapPickerOption
       </div>
       <div class="ke-wmap-foot">
         <p class="ke-wmap-status">将鼠标移到地图格子上查看地图名称。</p>
-        <p class="ke-wmap-hint" id="ke-wmap-hint">点击格子选图；带关联地图的格子（如红点 MVP 格）会弹出二级列表。也可直接在输入框填写地图代码。</p>
+        <p class="ke-wmap-hint" id="ke-wmap-hint">点击格子选图；带关联地图的格子（如红点 MVP 格）会弹出二级列表。幻影等地图在「幻影·特殊地图」页签。也可直接在输入框填写地图代码。</p>
       </div>
     </section>`;
   overlay.querySelector<HTMLElement>(".ke-wmap-title")!.textContent = opts.title;
@@ -145,22 +156,65 @@ export function openWorldmapPicker(root: HTMLElement, opts: WorldmapPickerOption
 
   let disposeMenu: (() => void) | null = null; // 二级列表的监听清理器
 
+  /** 补充地图没有世界地图坐标，按分组列出名称与代码。 */
+  const renderExtra = (names: Record<string, string>, frame: HTMLElement) => {
+    const panel = document.createElement("div");
+    panel.className = "ke-wmap-extra";
+    for (const group of EXTRA_MAP_GROUPS) {
+      const heading = document.createElement("h3");
+      heading.textContent = group.name;
+      const list = document.createElement("div");
+      list.className = "ke-wmap-extra-list";
+      for (const code of group.codes) {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.dataset.code = code;
+        item.classList.toggle("active", code === opts.value);
+        const thumb = document.createElement("img");
+        thumb.src = `/ke/worldmap/tiles/${encodeURIComponent(code)}.png`;
+        thumb.alt = "";
+        thumb.loading = "lazy";
+        thumb.draggable = false;
+        item.append(thumb);
+        const name = names[code];
+        if (name) item.append(name);
+        const codeEl = document.createElement("small");
+        codeEl.textContent = code;
+        item.append(codeEl);
+        item.addEventListener("click", () => {
+          opts.onSelect(code);
+          close();
+        });
+        list.appendChild(item);
+      }
+      panel.append(heading, list);
+    }
+    frame.appendChild(panel);
+    stageWrap.appendChild(frame);
+    const current = panel.querySelector<HTMLElement>("button.active");
+    if (current) panel.scrollTop = current.offsetTop - panel.clientHeight / 2;
+  };
+
   const renderLayer = (data: WorldmapData, layerId: string) => {
     disposeMenu?.();
     disposeMenu = null;
-    const layer = data.layers.find((l) => l.id === layerId) ?? data.layers[0]!;
     tabsEl.querySelectorAll<HTMLButtonElement>(".ke-wmap-tab").forEach((tab) => {
-      tab.classList.toggle("active", tab.dataset.layer === layer.id);
+      tab.classList.toggle("active", tab.dataset.layer === layerId);
     });
     stageWrap.innerHTML = "";
     // 外框跨层取最大网格宽/高，切换层级时浮层尺寸不变；内层按自身宽高比缩放居中。
     const maxGridW = Math.max(...data.layers.map((l) => l.cols * l.cellW));
     const maxGridH = Math.max(...data.layers.map((l) => l.rows * l.cellH));
-    const gridW = layer.cols * layer.cellW;
-    const gridH = layer.rows * layer.cellH;
     const frame = document.createElement("div");
     frame.className = "ke-wmap-stage-frame";
     frame.style.aspectRatio = `${maxGridW} / ${maxGridH}`;
+    if (layerId === EXTRA_TAB) {
+      renderExtra(data.names, frame);
+      return;
+    }
+    const layer = data.layers.find((l) => l.id === layerId) ?? data.layers[0]!;
+    const gridW = layer.cols * layer.cellW;
+    const gridH = layer.rows * layer.cellH;
     const stage = document.createElement("div");
     stage.className = "ke-wmap-stage";
     stage.style.aspectRatio = `${gridW} / ${gridH}`;
@@ -345,7 +399,7 @@ export function openWorldmapPicker(root: HTMLElement, opts: WorldmapPickerOption
     .then((data) => {
       if (!overlay.isConnected || data.layers.length === 0) return;
       tabsEl.innerHTML = "";
-      for (const layer of data.layers) {
+      for (const layer of [...data.layers, { id: EXTRA_TAB, name: "幻影·特殊地图" }]) {
         const tab = document.createElement("button");
         tab.type = "button";
         tab.className = "ke-wmap-tab";
@@ -361,7 +415,8 @@ export function openWorldmapPicker(root: HTMLElement, opts: WorldmapPickerOption
           (p) => p.code === opts.value || (p.codes ?? []).includes(opts.value),
         ),
       );
-      renderLayer(data, (current ?? data.layers[0]!).id);
+      const inExtra = EXTRA_MAP_GROUPS.some((group) => group.codes.includes(opts.value));
+      renderLayer(data, inExtra ? EXTRA_TAB : (current ?? data.layers[0]!).id);
       closeBtn.focus();
     })
     .catch(() => {
